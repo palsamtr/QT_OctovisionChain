@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>QuantLens</title>
+<style>
+:root{color-scheme:dark;--bg:#0f1218;--card:#181d27;--fg:#e8ecf3;--mut:#8b95a7;--acc:#4da3ff;--ok:#37c871;--bad:#ff5d5d;--warn:#f0b840;--bd:#262d3b;
+ --c-err:#ff5b6b;--c-warn:#ffb347;--c-ok:#2ecc71;--c-teal:#4ad8c8;--c-blue:#4aa3ff;--c-info:#c9d6e4;--c-def:#8aa0b8}
+/* theme: the script sets data-theme to dark or light (Auto = follow the phone); before it runs, Auto follows the browser setting */
+:root[data-theme=light]{color-scheme:light;--bg:#f4f6fa;--card:#fff;--fg:#151a24;--mut:#5d6778;--bd:#dde2ec;--ok:#1b9a4f;--bad:#d32f2f;--warn:#b26a00;
+ --c-err:#c62828;--c-warn:#a85d00;--c-ok:#17803f;--c-teal:#00796b;--c-blue:#1565c0;--c-info:#37445a;--c-def:#5d6778}
+@media (prefers-color-scheme:light){:root[data-theme=auto]{color-scheme:light;--bg:#f4f6fa;--card:#fff;--fg:#151a24;--mut:#5d6778;--bd:#dde2ec;--ok:#1b9a4f;--bad:#d32f2f;--warn:#b26a00;
+ --c-err:#c62828;--c-warn:#a85d00;--c-ok:#17803f;--c-teal:#00796b;--c-blue:#1565c0;--c-info:#37445a;--c-def:#5d6778}}
+.lc-ERROR,.lc-FATAL,.lc-CRITICAL{color:var(--c-err)}.lc-WARN,.lc-WARNING,.lc-NET{color:var(--c-warn)}.lc-MATCH,.lc-ALERT{color:var(--c-ok)}
+.lc-FIX8,.lc-FORENSIC{color:var(--c-teal)}.lc-SEQ,.lc-BOOT{color:var(--c-blue)}.lc-INFO{color:var(--c-info)}.lc-def{color:var(--c-def)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;padding-top:env(safe-area-inset-top);padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+header{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--bd)}
+h1{font-size:17px;margin:0}.pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--card);border:1px solid var(--bd)}
+.pill.on{color:var(--ok);border-color:var(--ok)}.pill.off{color:var(--mut)}
+main{padding:12px;max-width:760px;margin:auto}section{display:none}section.act{display:block}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}
+input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);font:inherit}
+button{padding:10px 14px;border-radius:9px;border:0;background:var(--acc);color:#fff;font:inherit;font-weight:600;margin:8px 6px 0 0}
+button.sec{background:var(--card);color:var(--fg);border:1px solid var(--bd)}button.bad{background:var(--bad)}button:disabled{opacity:.5}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;margin:0;border-radius:0;background:none;color:var(--mut);padding:12px 2px;font-size:12px}nav button.act{color:var(--acc)}
+.row{display:flex;gap:8px}.row>*{flex:1}.kv{display:grid;grid-template-columns:1fr 1fr;gap:6px}.kv div{background:var(--bg);border-radius:8px;padding:8px}
+.kv b{display:block;font-size:11px;color:var(--mut);font-weight:500}.al{border-left:4px solid var(--acc)}.al.CE,.al.BUY_CE{border-color:var(--ok)}.al.PE,.al.BUY_PE{border-color:var(--bad)}
+.logbox{font:12px/1.5 ui-monospace,monospace;margin-top:6px}.logbox div{white-space:pre-wrap;word-break:break-word}.logbox .k{font-weight:700}
+button.pill{margin:0;padding:7px 16px;font-size:13px;font-weight:700;letter-spacing:.5px;min-width:96px;color:var(--mut);background:var(--card);border:1px solid var(--bd)}
+button.pill.on{color:#fff;background:var(--ok);border-color:var(--ok)}button.pill:disabled{opacity:.6}
+.cmp{padding:8px;margin-bottom:8px}.cmp label{margin:0 0 2px;font-size:10px}.cmp input,.cmp select{padding:6px;font-size:13px}
+.ctl{display:grid;grid-template-columns:1.25fr 1.5fr .8fr auto;gap:6px;align-items:end}button.mini{padding:6px 10px;margin:0;font-size:12px}
+.tg{display:flex;align-items:center;gap:10px;margin-top:8px}.tg b{font-size:14px;letter-spacing:.5px}.tg small{color:var(--bad);flex:1;text-align:right}
+.sw{position:relative;display:inline-block;width:50px;height:28px;margin:0!important}.sw input{opacity:0;width:0;height:0}
+.sl{position:absolute;inset:0;background:var(--bd);border-radius:28px;transition:.2s}.sl:before{content:"";position:absolute;height:22px;width:22px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.sw input:checked+.sl{background:var(--ok)}.sw input:checked+.sl:before{transform:translateX(22px)}.sw input:disabled+.sl{opacity:.5}
+.kv4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.kv4 div{background:var(--bg);border-radius:6px;padding:3px 6px;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kv4 b{display:block;font-size:9px;color:var(--mut);font-weight:500;text-transform:uppercase}
+.hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+details.sig{border-left:4px solid var(--acc);background:var(--bg);border-radius:6px;margin-bottom:4px;padding:4px 8px}details.sig.CE{border-color:var(--ok)}details.sig.PE{border-color:var(--bad)}
+details.sig summary{display:flex;gap:8px;align-items:baseline;cursor:pointer;list-style:none;font-size:13px}details.sig summary::-webkit-details-marker{display:none}
+details.sig .t{font:12px ui-monospace,monospace;color:var(--mut);white-space:nowrap}details.sig .m{margin-left:auto;font-weight:700}details.sig .rs{font-size:12px;margin:6px 0}
+pre{white-space:pre-wrap;word-break:break-word;font-size:11px;color:var(--mut);max-height:300px;overflow:auto}small{color:var(--mut)}
+.sgd{font-size:11px;color:var(--mut);margin:10px 2px 4px;letter-spacing:.4px;font-weight:700}
+.sgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0}.sgrid div{background:var(--card);border-radius:6px;padding:4px 8px;font-size:12px;min-width:0;overflow-wrap:anywhere}
+.sgrid b{display:block;font-size:9px;color:var(--mut);font-weight:500;text-transform:uppercase}
+details.sig .d{font:12px ui-monospace,monospace;color:var(--mut);white-space:nowrap}
+.nb{background:var(--card);border-radius:8px;padding:6px 8px;margin:6px 0;font-size:12px}.nb b{font-size:11px;color:var(--mut)}
+.nt{white-space:pre-wrap;word-break:break-word;margin:3px 0;font-size:13px}.na{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.ath{max-width:96px;max-height:96px;border-radius:6px;display:block}.ath.big{max-width:100%;max-height:none}
+.nb textarea{width:100%;box-sizing:border-box}.nb .r_m,.nb .ne_m{margin-top:6px;font-size:12px;word-break:break-word}
+.tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:6px;background:var(--bg);margin-right:4px}
+</style></head><body>
+<header><h1>QuantLens</h1><button id="livepill" class="pill off" aria-label="Turn live on or off">LIVE OFF</button></header>
+<main>
+<section id="live" class="act">
+  <div class="card cmp">
+    <div class="ctl">
+      <div><label>Symbol</label><select id="sym"><option>NIFTY</option><option>BANKNIFTY</option><option>FINNIFTY</option><option>MIDCPNIFTY</option><option>SENSEX</option></select></div>
+      <div><label>Expiry</label><select id="exp"></select></div>
+      <div><label>Every (s)</label><input id="ivl" type="number" value="3" min="0.5" max="60" step="0.5"></div>
+      <div><label>&nbsp;</label><button class="sec mini" id="loadexp" title="Load expiries from NSE">&#8635;</button></div>
+    </div>
+    <small id="liveerr" style="color:var(--bad);display:block"></small>
+  </div>
+  <div class="card cmp"><div class="kv4" id="kv"></div></div>
+  <div class="card cmp"><div class="hd"><b>Last <span id="signn">5</span> signals</b><button class="sec mini" id="moresig">show 30</button></div><div id="sigs"><small>No signals yet.</small></div></div>
+  <div class="card cmp"><b>Workings</b> <small>(latest first)</small><div id="work" class="logbox"><small>Waiting...</small></div></div>
+</section>
+
+<section id="signals">
+  <div class="card cmp">
+    <div class="row"><div><label>From</label><input id="sg_from" type="date"></div><div><label>To</label><input id="sg_to" type="date"></div></div>
+    <div class="row"><div><label>Side</label><select id="sg_side"><option value="">All</option><option>CE</option><option>PE</option></select></div>
+    <div><label>Type</label><select id="sg_type"><option value="">All</option></select></div></div>
+    <label>Search</label><input id="sg_q" placeholder="strike, reason, outcome, alert #...">
+    <div class="hd" style="margin-top:8px"><small id="sg_count">-</small><span><button class="sec mini" id="sg_clear">Clear</button></span></div>
+    <div><button class="mini" id="sg_csv">EXPORT CSV</button><button class="sec mini" id="sg_json">JSON</button><button class="sec mini" id="sg_share">SHARE</button></div>
+    <small id="sg_msg" style="display:block;margin-top:6px;word-break:break-all"></small>
+  </div>
+  <div id="sg_list"><small>No signals yet.</small></div>
+  <button class="sec" id="sg_more" style="display:none;width:100%">Load more</button>
+</section>
+
+<section id="train">
+  <div class="card"><b>Record + train an event</b><br><small>A historical move the system should learn. Market data for that day must already be in the database (import it first).</small>
+    <div class="row"><div><label>Symbol</label><select id="e_sym"><option>NIFTY</option><option>BANKNIFTY</option><option>FINNIFTY</option><option>MIDCPNIFTY</option><option>SENSEX</option></select></div>
+    <div><label>Expiry (optional)</label><input id="e_exp" placeholder="e.g. 06-Dec-2026"></div></div>
+    <div class="row"><div><label>Date</label><input id="e_date" type="date"></div><div><label>Lookback (min)</label><input id="e_lb" type="number" placeholder="default"></div></div>
+    <div class="row"><div><label>Move start</label><input id="e_st" type="time" step="1"></div><div><label>Move end</label><input id="e_en" type="time" step="1"></div></div>
+    <div class="row"><div><label>Source</label><select id="e_src"><option>SPOT</option><option>OPTION</option></select></div>
+    <div><label>Option side</label><select id="e_side"><option value="">-</option><option>CE</option><option>PE</option></select></div>
+    <div><label>Strike</label><input id="e_strike" type="number" placeholder="OPTION only"></div></div>
+    <label>Comment (optional) <small>shown whenever this event matches a signal</small></label><textarea id="e_note" rows="2" style="width:100%;box-sizing:border-box" placeholder="What was this move? what to look for..."></textarea>
+    <label>Attachments (optional)</label><input id="e_files" type="file" multiple>
+    <button id="rec">RECORD EVENT</button><div id="recmsg" style="margin-top:8px;font-size:13px"></div>
+  </div>
+  <div class="card"><b>Learning summary</b><pre id="learn">-</pre></div>
+  <h3>Events</h3><div id="events"></div>
+</section>
+
+<section id="eod">
+  <div class="card"><div class="row"><div><label>Trading date (blank = today)</label><input id="eod_date" type="date"></div>
+  <div><label>Scope</label><select id="eod_scope"><option>UNRATED</option><option>ALL</option></select></div></div>
+  <button id="eodgo">LOAD EOD REVIEW</button><button class="sec" id="autoscore">Auto-score 7 days</button></div>
+  <div id="eodout"></div>
+</section>
+
+<section id="settings">
+  <div class="card"><b>Alert notifications</b><br><small>These only change how alerts reach you. They never change what the engine matches.</small>
+    <label><input type="checkbox" id="s_notify" style="width:auto"> Show a phone notification for each new alert</label>
+    <label>Only notify when the match is at least (%) &nbsp;<small>0 = every alert</small></label><input id="s_min" type="number" min="0" max="100" step="1">
+    <label><input type="checkbox" id="s_sound" style="width:auto"> Play sound</label>
+    <label><input type="checkbox" id="s_vib" style="width:auto"> Vibrate</label>
+    <label>Alert tone</label>
+    <div id="s_tonename" style="margin-bottom:4px">Phone default sound</div>
+    <div id="s_tonebtns"><button class="sec" id="t_pick">Choose tone file</button><button class="sec" id="t_play">Play</button><button class="sec" id="t_clear">Remove</button></div>
+    <small id="s_tonehint">Tone files can only be chosen inside the Android app.</small>
+    <div class="row"><div><label>Play tone on</label><select id="s_tstream"><option value="notification">Notification volume</option><option value="alarm">Alarm volume (louder, separate)</option></select></div>
+    <div><label>Stop after (s)</label><input id="s_tsec" type="number" min="1" max="30" step="1"></div></div>
+    <label><input type="checkbox" id="s_wake" style="width:auto"> Wake the screen when an alert arrives (phone stays locked)</label>
+    <button id="s_test">SEND TEST NOTIFICATION</button><div id="s_testmsg" style="margin-top:6px;font-size:13px"></div></div>
+  <div class="card"><b>Live defaults</b>
+    <div class="row"><div><label>Symbol</label><select id="s_sym"><option>NIFTY</option><option>BANKNIFTY</option><option>FINNIFTY</option><option>MIDCPNIFTY</option><option>SENSEX</option></select></div>
+    <div><label>Interval (s) <small>0.5 - 60</small></label><input id="s_ivl" type="number" min="0.5" max="60" step="0.5"></div></div>
+    <label>Screen theme</label><select id="s_theme"><option value="auto">Auto (follow the phone)</option><option value="dark">Night (dark)</option><option value="light">White (light)</option></select>
+    <label><input type="checkbox" id="s_fp" style="width:auto"> Fingerprint alerts</label>
+    <label><input type="checkbox" id="s_resume" style="width:auto"> If Android restarts the app, resume live matching by itself</label></div>
+  <button id="s_save">SAVE SETTINGS</button><div id="s_savemsg" style="margin:6px 0;font-size:13px"></div>
+  <div class="card" id="s_android" style="display:none"><b>This phone</b><small> (Android controls these, the app can only open the right page)</small>
+    <div id="s_astat" style="margin:8px 0"></div>
+    <button class="sec" id="a_perm">Allow notifications</button><button class="sec" id="a_notif">Notification &amp; sound settings</button><button class="sec" id="a_batt">Battery settings</button>
+    <br><small>Choose the actual sound, volume and pop-up style in "Notification &amp; sound settings". Set battery to Unrestricted so live matching keeps running with the screen off.</small></div>
+  <div class="card" id="s_upd" style="display:none"><b>App update</b><small> (from your private GitHub repo)</small>
+    <div id="u_ver" style="margin:6px 0;font-size:13px"></div>
+    <label>Repo (owner/name)</label><input id="u_repo" placeholder="yourname/QT" autocapitalize="off" autocorrect="off">
+    <label>GitHub token <small id="u_tokhint"></small></label><input id="u_tok" type="password" placeholder="paste token (stored only on this phone)" autocomplete="off">
+    <button class="sec" id="u_save">Save</button><button id="u_check">CHECK FOR UPDATE</button><button id="u_inst" style="display:none">INSTALL UPDATE</button>
+    <div id="u_msg" style="margin:6px 0;font-size:13px;word-break:break-word"></div>
+    <small>Token: GitHub &rarr; Settings &rarr; Developer settings &rarr; Fine-grained tokens, access to this repo only, permission <b>Contents: Read-only</b>. Android always asks you to confirm the install; your data is kept.</small></div>
+</section>
+
+<section id="data">
+  <div class="card"><b>Phone folder</b><br><small>Copy your PC databases into the <b>Import</b> folder (USB cable), then press Import. Export copies the app's databases to <b>Export</b> so you can copy them back to the PC.</small>
+    <div id="sh_path" style="margin:8px 0;font:12px ui-monospace,monospace;word-break:break-all"></div>
+    <b style="font-size:13px">Import folder</b><div id="sh_in" style="font-size:13px;margin:4px 0"></div>
+    <button id="sh_imp">IMPORT FROM FOLDER</button>
+    <div style="margin-top:10px"><b style="font-size:13px">Export folder</b></div><div id="sh_out" style="font-size:13px;margin:4px 0"></div>
+    <button class="sec" id="sh_exp">EXPORT DATABASES NOW</button><button class="sec" id="sh_ref">Refresh</button>
+    <div id="sh_msg" style="margin-top:8px;font-size:13px;white-space:pre-wrap"></div></div>
+  <div class="card"><b>Import databases</b><br><small>Pick your QuantLens .db files from the PC (market_raw, event_raw, forensic_relationship, ...). Merging only adds rows; importing the same file twice changes nothing. A safety backup is made first.</small>
+    <input id="files" type="file" multiple style="margin-top:8px"><button id="imp">IMPORT</button>
+    <div id="impmsg" style="margin-top:8px;font-size:13px;white-space:pre-wrap"></div></div>
+  <div class="card"><b>Log</b> <button class="sec" id="reflog">Refresh</button><div id="log" class="logbox"></div></div>
+</section>
+</main>
+<nav><button data-t="live" class="act">Live</button><button data-t="signals">Signals</button><button data-t="train">Train</button><button data-t="eod">EOD</button><button data-t="data">Data</button><button data-t="settings">Settings</button></nav>
+<script>
+const TOK=new URLSearchParams(location.search).get('t');
+const $=id=>document.getElementById(id);
+async function api(n,a){const r=await fetch('/api/'+n,{method:'POST',headers:{'X-QL-Token':TOK,'Content-Type':'application/json'},body:JSON.stringify(a||{})});
+ const j=await r.json();if(j&&j.error)throw new Error(j.error);return j}
+const LOGC={ERROR:'#ff5b6b',FATAL:'#ff5b6b',CRITICAL:'#ff5b6b',WARN:'#ffb347',WARNING:'#ffb347',NET:'#ffb347',
+ MATCH:'#2ecc71',ALERT:'#2ecc71',FIX8:'#4ad8c8',FORENSIC:'#4ad8c8',SEQ:'#4aa3ff',BOOT:'#4aa3ff',INFO:'#c9d6e4'};
+const EVC={READY:'#6ea8d6',WORKING:'#e0a526',SAVED:'#3fb950',PENDING:'#e0a526',ERROR:'#f85149',PASSED:'#3fb950','NOT FOUND':'#e0a526',ACTIVE:'#3fb950'};
+function logHtml(lines){return lines.map(l=>{const m=/^(\S+) \[(\w+)\] (.*)$/.exec(l);if(!m)return `<div>${esc(l)}</div>`;
+ const c=LOGC[m[2]]?'lc-'+m[2]:'lc-def';return `<div class="${c}"><span class="k">${esc(m[1])} ${esc(m[2])}</span> ${esc(m[3].slice(0,260))}</div>`}).join('')}
+const esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function showTab(t){document.querySelectorAll('nav button,section').forEach(e=>e.classList.remove('act'));
+ [...document.querySelectorAll('nav button')].filter(x=>x.dataset.t===t).forEach(x=>x.classList.add('act'));$(t).classList.add('act');
+ if(t==='signals')loadSignals(false);if(t==='train')loadEvents();if(t==='data'){loadLog();loadShared()}if(t==='settings')loadSettings()}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.t));
+let running=false;
+async function refresh(){
+ try{const s=await api('status');const L=s.live||{};running=!!L.running;
+  if(running&&L.expiry){const ex=$('exp');   // show which contract live is really using (also after the app restarted / auto-resumed)
+   if(![...ex.options].some(o=>(o.value||o.textContent)===L.expiry)){const o=document.createElement('option');o.textContent=L.expiry;ex.appendChild(o)}
+   ex.value=L.expiry;if(L.symbol)$('sym').value=L.symbol}
+  if(!busy){$('livepill').textContent=running?'LIVE ON':'LIVE OFF';$('livepill').className='pill '+(running?'on':'off');
+   $('liveerr').textContent=L.last_error||uiErr}
+  const r=L.last_result||{};
+  $('kv').innerHTML=[['Underlying',L.underlying],['Market',tm(L.market_ts)],['Ticks',L.ticks],['Last OK',tm(L.last_ok)],
+   ['Match',r.best_similarity!=null?(100*r.best_similarity).toFixed(1)+'%':'-'],['Side',r.recommended_side||r.directional_side||'-'],
+   ['State',r.state||r.regime||'-'],['Events',s.events]].map(([k,v])=>`<div title="${esc(v??'')}"><b>${k}</b>${esc(v??'-')}</div>`).join('');
+  try{const lg=await api('log',{n:7});$('work').innerHTML=logHtml(lg.slice().reverse())}catch(e){}
+  renderSignals(await api('alerts',{limit:50}));
+ }catch(e){$('liveerr').textContent=e.message}}
+let themePref=document.documentElement.dataset.theme||'auto';
+function effTheme(p){if(p==='dark'||p==='light')return p;
+ try{if(window.QLAndroid&&QLAndroid.isNight)return QLAndroid.isNight()?'dark':'light'}catch(e){}
+ return(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light'}
+function applyTheme(){document.documentElement.dataset.theme=effTheme(themePref)}
+try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme)}catch(e){}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)applyTheme()});
+let busy=false,sigN=5,uiErr='';const setErr=m=>{uiErr=m||'';$('liveerr').textContent=uiErr};const openSig=new Set();
+const tm=x=>{const m=/(\d{2}:\d{2}:\d{2})/.exec(String(x||''));return m?m[1]:(x||'-')};
+function sigTime(ts){const t=String(ts||'');const m=/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(t);if(!m)return t||'-';
+ const d=new Date(),today=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');return m[1]===today?m[2]:m[1].slice(5)+' '+m[2].slice(0,5)}
+function renderSignals(al){al=(al||[]).slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))||(b.alert_id-a.alert_id)).slice(0,sigN);
+ $('sigs').innerHTML=al.map(a=>{const side=String(a.recommended_side||'').toUpperCase();const sim=a.best_similarity!=null?(100*a.best_similarity).toFixed(0)+'%':'';
+  return `<details class="sig ${side}" data-id="${a.alert_id}" ${openSig.has(String(a.alert_id))?'open':''}><summary><span class="t">${esc(sigTime(a.created_at))}</span>
+  <b>#${a.alert_id} ${esc(a.instrument)} ${esc(a.recommended_strike??'')} ${esc(side)}</b><span class="m">${esc(sim)}</span></summary>
+  <span class="tag">${esc(a.alert_type||'')}</span><div class="rs">${esc(String(a.reason||'').slice(0,400))}</div>${alertNotes(a)}
+  <button class="sec mini" onclick="fb(${a.alert_id},'CORRECT')">Correct</button> <button class="sec mini" onclick="fb(${a.alert_id},'WRONG')">Wrong</button></details>`}).join('')||'<small>No signals yet.</small>'}
+$('sigs').addEventListener('toggle',e=>{const d=e.target;if(d.dataset&&d.dataset.id){d.open?openSig.add(d.dataset.id):openSig.delete(d.dataset.id)}},true);
+$('moresig').onclick=()=>{sigN=sigN===5?30:5;$('signn').textContent=sigN;$('moresig').textContent=sigN===5?'show 30':'show 5';refresh()};
+$('livepill').onclick=async()=>{if(busy)return;const want=!running;busy=true;$('livepill').disabled=true;$('livepill').textContent='...';setErr('');
+ try{if(want){if(!$('exp').value)throw new Error('Load and choose an expiry first (\u21BB).');
+   await api('start_live',{symbol:$('sym').value,expiry:$('exp').value,interval:parseFloat($('ivl').value||3)})}
+  else await api('stop_live')}
+ catch(e){setErr(e.message);showTab('live')}
+ busy=false;$('livepill').disabled=false;refresh()};
+async function fb(id,v){try{await api('feedback',{alert_id:id,verdict:v});refresh()}catch(e){alert(e.message)}}
+$('loadexp').onclick=async()=>{$('loadexp').disabled=true;try{const r=await api('expiries',{symbol:$('sym').value});
+ const list=(r.nse&&r.nse.length?r.nse:r.db)||[];$('exp').innerHTML=list.map(x=>`<option>${esc(x)}</option>`).join('');setErr(list.length?'':(r.error||'No expiries found'))}catch(e){setErr(e.message)}$('loadexp').disabled=false};
+async function loadEvents(){try{const ev=await api('events');
+ $('events').innerHTML=(ev||[]).slice().reverse().map(e=>`<div class="card"><b>#${e.event_id} ${esc(e.instrument||e.symbol)}</b> <span class="tag" style="color:${EVC[String(e.status).toUpperCase()]||'#8aa0b8'};font-weight:700">${esc(e.status)}</span><br>
+ <small>${esc(e.move_start)} → ${esc(e.move_end||'open')}</small>${noteBlock('Comment',e.ql_notes)}<div class="evbox"></div><button class="sec" onclick="evNote(${e.event_id},this)">Comment / attach</button> <button class="sec bad" style="color:#fff" onclick="delEv(${e.event_id})">Delete</button></div>`).join('')||'<small>No events.</small>';
+ $('learn').textContent=JSON.stringify(await api('learning'),null,1).slice(0,3000)}catch(e){$('events').textContent=e.message}}
+async function delEv(id){if(confirm('Delete event #'+id+'?')){await api('delete_event',{event_id:id});loadEvents()}}
+$('rec').onclick=async()=>{const d=$('e_date').value,st=$('e_st').value,en=$('e_en').value;
+ if(!d||!st){$('recmsg').textContent='Date and move start are required.';return}
+ const f=t=>t.length===5?t+':00':t;$('rec').disabled=true;$('recmsg').textContent='Recording and training... this can take a while.';
+ try{const r=await api('record_event',{symbol:$('e_sym').value,start:`${d} ${f(st)}`,end:en?`${d} ${f(en)}`:null,expiry:$('e_exp').value||null,
+  lookback_minutes:$('e_lb').value||null,comment:$('e_note').value||null,event_source:$('e_src').value,option_type:$('e_side').value||null,option_strike:$('e_strike').value||null});
+  let am='';try{const fl=Array.from($('e_files').files||[]);if(fl.length){await uploadFiles('event',r.event_id,fl);am=` ${fl.length} attachment(s) saved.`}}catch(e){am=' Attachment error: '+e.message}
+  $('e_note').value='';$('e_files').value='';
+  $('recmsg').textContent=`Event #${r.event_id} → ${r.status}. ${r.status==='PENDING'?'Not usable yet (usually too few snapshots in the lookback window).':''}`+am;loadEvents()}
+ catch(e){$('recmsg').textContent='Error: '+e.message}$('rec').disabled=false};
+$('eodgo').onclick=async()=>{$('eodout').innerHTML='<small>Loading...</small>';try{const r=await api('eod',{trading_date:$('eod_date').value||null,scope:$('eod_scope').value});
+ $('eodout').innerHTML='<div class="card"><pre>'+esc(JSON.stringify(r,null,1)).slice(0,20000)+'</pre></div>'}catch(e){$('eodout').textContent=e.message}};
+$('autoscore').onclick=async()=>{try{await api('auto_score',{days:7});$('eodout').innerHTML='<small>Auto-scored.</small>'}catch(e){$('eodout').textContent=e.message}};
+$('imp').onclick=async()=>{const fs=[...$('files').files];if(!fs.length){$('impmsg').textContent='Choose one or more .db files first.';return}
+ $('imp').disabled=true;try{for(const f of fs){$('impmsg').textContent=`Uploading ${f.name} (${(f.size/1048576).toFixed(1)} MB)...`;
+  await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-QL-Token':TOK},body:f})}
+  $('impmsg').textContent='Merging into the library...';const r=await api('import');
+  const L=[`Safety backup: ${r.safety_backup}`];(r.market_raw||[]).forEach(m=>L.push(`Market data ${m.file.split('/').pop()}: +${m.imported||0} new, ${m.skipped||0} already present`));
+  (r.library||[]).forEach(m=>L.push(`${m.source.split('/').pop()}: +${m.new_rows} rows`));(r.skipped||[]).forEach(f=>L.push('Ignored (not a QuantLens DB): '+f.split('/').pop()));
+  $('impmsg').textContent=L.join('\n');refresh()}catch(e){$('impmsg').textContent='Error: '+e.message}$('imp').disabled=false};
+const fl=a=>a.length?a.map(f=>`${esc(f.name)} - ${f.mb} MB <span class="tag">${esc(f.kind)}</span>`).join('<br>'):'<small>(empty)</small>';
+async function loadShared(){try{const r=await api('shared_info');$('sh_path').textContent=r.path;$('sh_in').innerHTML=fl(r.import);$('sh_out').innerHTML=fl(r.export)}catch(e){$('sh_msg').textContent=e.message}}
+function impLines(r){const L=[`Safety backup: ${r.safety_backup}`];(r.market_raw||[]).forEach(m=>L.push(`Market data ${m.file.split('/').pop()}: +${m.imported||0} new, ${m.skipped||0} already present`));
+ (r.library||[]).forEach(m=>L.push(`${m.source.split('/').pop()}: +${m.new_rows} rows`));(r.skipped||[]).forEach(f=>L.push('Ignored (not a QuantLens DB): '+f.split('/').pop()));return L.join('\n')}
+$('sh_ref').onclick=loadShared;
+$('sh_imp').onclick=async()=>{$('sh_imp').disabled=true;$('sh_msg').textContent='Importing from the Import folder...';try{const r=await api('import_folder');$('sh_msg').textContent=impLines(r)+'\nYour files in the Import folder were not changed.';refresh()}catch(e){$('sh_msg').textContent='Error: '+e.message}$('sh_imp').disabled=false};
+$('sh_exp').onclick=async()=>{$('sh_exp').disabled=true;$('sh_msg').textContent='Exporting...';try{const r=await api('export_db');
+ $('sh_msg').textContent=`Saved ${r.files.length} file(s) to ${r.folder}`+(r.errors?'\nProblems: '+r.errors.join('; '):'');loadShared()}catch(e){$('sh_msg').textContent='Error: '+e.message}$('sh_exp').disabled=false};
+async function loadLog(){try{$('log').innerHTML=logHtml((await api('log',{n:200})).slice().reverse())}catch(e){}}
+$('reflog').onclick=loadLog;
+async function loadSettings(apply){try{const S=await api('settings');
+ $('s_notify').checked=S.notify_enabled;$('s_min').value=S.notify_min_match_pct;$('s_sound').checked=S.notify_sound;$('s_vib').checked=S.notify_vibrate;
+ $('s_theme').value=S.theme||'auto';themePref=S.theme||'auto';applyTheme();$('s_wake').checked=S.wake_screen;$('s_resume').checked=S.auto_resume_live;$('s_tstream').value=S.tone_stream;$('s_tsec').value=S.tone_max_seconds;toneName=S.tone_name;showTone();
+ $('s_sym').value=S.default_symbol;$('s_ivl').value=S.default_interval;$('s_fp').checked=S.fingerprint_alerts;
+ if(apply!==false){$('sym').value=S.default_symbol;$('ivl').value=S.default_interval}}catch(e){$('s_savemsg').textContent=e.message}
+ androidStatus()}
+$('s_theme').onchange=()=>{themePref=$('s_theme').value;applyTheme()};
+$('s_save').onclick=async()=>{try{await api('save_settings',{values:{notify_enabled:$('s_notify').checked,notify_min_match_pct:parseFloat($('s_min').value||0),
+ notify_sound:$('s_sound').checked,notify_vibrate:$('s_vib').checked,default_symbol:$('s_sym').value,default_interval:parseFloat($('s_ivl').value),fingerprint_alerts:$('s_fp').checked,
+ tone_name:toneName,tone_stream:$('s_tstream').value,tone_max_seconds:parseFloat($('s_tsec').value||10),wake_screen:$('s_wake').checked,theme:$('s_theme').value,auto_resume_live:$('s_resume').checked}});
+ $('s_savemsg').style.color='var(--ok)';$('s_savemsg').textContent='Saved.';themePref=$('s_theme').value;applyTheme();$('sym').value=$('s_sym').value;$('ivl').value=$('s_ivl').value;refresh()}
+ catch(e){$('s_savemsg').style.color='var(--bad)';$('s_savemsg').textContent=e.message}};
+$('s_test').onclick=async()=>{try{await $('s_save').onclick();const r=await api('test_notification');$('s_testmsg').style.color=r.queued?'var(--ok)':'var(--warn)';
+ $('s_testmsg').textContent=r.reason+(r.queued?' (Uses the values currently saved. If nothing appears, check "This phone" below.)':'')}catch(e){$('s_testmsg').textContent=e.message}};
+let toneName='';
+function showTone(){let t=toneName?toneName:'Phone default sound';
+ if(window.QLAndroid&&toneName){try{if(!JSON.parse(QLAndroid.toneInfo()).exists)t=toneName+' (file missing - choose it again)'}catch(e){}}
+ $('s_tonename').textContent=t;$('s_tonebtns').style.display=window.QLAndroid?'block':'none';$('s_tonehint').style.display=window.QLAndroid?'none':'block'}
+window.onToneChosen=async name=>{toneName=name;showTone();try{await api('save_settings',{values:{tone_name:name}});$('s_savemsg').style.color='var(--ok)';$('s_savemsg').textContent='Tone saved: '+name}catch(e){$('s_savemsg').textContent=e.message}};
+window.onToneError=msg=>{$('s_savemsg').style.color='var(--bad)';$('s_savemsg').textContent='Tone not set: '+msg};
+$('t_pick').onclick=()=>QLAndroid.pickTone();
+$('t_play').onclick=()=>{if(!QLAndroid.playTone($('s_tstream').value,parseInt($('s_tsec').value||10)))$('s_savemsg').textContent='No tone file chosen yet.'};
+$('t_clear').onclick=async()=>{QLAndroid.clearTone();toneName='';showTone();try{await api('save_settings',{values:{tone_name:''}})}catch(e){}};
+function androidStatus(){if(!window.QLAndroid)return;$('s_android').style.display='block';$('s_upd').style.display='block';updLoad();showTone();
+ try{const i=JSON.parse(QLAndroid.info());const row=(t,ok,bad)=>`<div style="color:${ok?'var(--ok)':'var(--bad)'}">${ok?'OK':'FIX'} - ${t}${ok?'':' '+bad}</div>`;
+  $('s_astat').innerHTML=row('Notification permission',i.permission,'(tap Allow notifications)')+row('Notifications switched on for this app',i.enabled,'(open Notification & sound settings)')+
+   row('Battery unrestricted',i.battery,'(open Battery settings and choose Unrestricted)')}catch(e){$('s_astat').textContent=e.message}}
+$('a_perm').onclick=()=>{QLAndroid.askPermission();setTimeout(androidStatus,1500)};
+$('a_notif').onclick=()=>QLAndroid.openNotificationSettings();$('a_batt').onclick=()=>QLAndroid.openBatterySettings();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('settings').classList.contains('act'))androidStatus()});
+/* ---- In-app update from the private GitHub repo ---- */
+function updLoad(){try{const c=JSON.parse(QLAndroid.updConfig());$('u_ver').textContent='Installed: build '+c.versionCode+' ('+c.versionName+')';
+ if(!$('u_repo').value)$('u_repo').value=c.repo;$('u_tokhint').textContent=c.hasToken?'(saved - leave empty to keep it)':''}catch(e){}}
+window.onUpdate=j=>{const o=JSON.parse(j),m=$('u_msg');m.style.color=o.state==='error'?'var(--bad)':(o.state==='available'||o.state==='installed'||o.state==='uptodate')?'var(--ok)':'var(--mut)';
+ m.textContent=o.msg+(o.notes?'\n'+o.notes:'');m.style.whiteSpace='pre-wrap';$('u_inst').style.display=o.state==='available'?'inline-block':'none'};
+$('u_save').onclick=()=>{QLAndroid.updSave($('u_repo').value,$('u_tok').value);$('u_tok').value='';updLoad();window.onUpdate(JSON.stringify({state:'saved',msg:'Saved.'}))};
+$('u_check').onclick=()=>{QLAndroid.updSave($('u_repo').value,$('u_tok').value);$('u_tok').value='';updLoad();QLAndroid.updCheck()};
+$('u_inst').onclick=()=>QLAndroid.updInstall();
+
+/* ---- Comments + attachments (own store; the engine never reads them) ---- */
+const tq=()=>'t='+encodeURIComponent(TOK);
+function attHtml(a){const u='/api/file?id='+a.att_id+'&'+tq();
+ if(/^image\//.test(a.mime||''))return `<img class="ath" src="${u}" alt="${esc(a.name)}" onclick="this.classList.toggle('big')">`;
+ return `<button class="sec mini" onclick="openAtt(${a.att_id})">&#128206; ${esc(a.name)}</button>`}
+function noteBlock(title,n){if(!n||(!n.text&&!(n.atts||[]).length))return '';
+ return `<div class="nb"><b>${esc(title)}</b>${n.text?`<div class="nt">${esc(n.text)}</div>`:''}<div class="na">${(n.atts||[]).map(attHtml).join('')}</div></div>`}
+function alertNotes(a){const q=a.ql_notes||{};return noteBlock('Your comment',q.own)+(q.matched||[]).map(m=>{const sp=m.similarity!=null?' \u00b7 '+(m.similarity<=1.5?m.similarity*100:m.similarity).toFixed(0)+'%':'',sg=m.stage!=null?' \u00b7 stage '+m.stage:'';return noteBlock('Matched event #'+m.event_id+sp+sg+' comment',m)}).join('')}
+async function openAtt(id){try{if(window.QLAndroid&&QLAndroid.openFile){const i=await api('att_path',{att_id:id});QLAndroid.openFile(i.path,i.mime)}else window.open('/api/file?id='+id+'&'+tq(),'_blank')}catch(e){alert(e.message)}}
+async function uploadFiles(kind,ref,files){for(const f of files){if(f.size>25*1048576)throw new Error(f.name+' is over 25 MB');
+ const r=await fetch('/api/attach?kind='+kind+'&ref='+ref+'&name='+encodeURIComponent(f.name)+'&mime='+encodeURIComponent(f.type||''),{method:'POST',headers:{'X-QL-Token':TOK},body:f});
+ if(!r.ok){let m='upload failed';try{m=(await r.json()).error||m}catch(e){}throw new Error(f.name+': '+m)}}}
+async function openNoteEditor(kind,ref,box,done){box.innerHTML='<small>Loading...</small>';
+ let n;try{n=await api('note_get',{kind,ref_id:ref})}catch(e){box.textContent=e.message;return}
+ box.innerHTML=`<div class="nb"><b>Comment</b><textarea class="ne_t" rows="3" placeholder="Write a comment..."></textarea><div class="ne_l na"></div>
+  <label>Add attachments</label><input class="ne_f" type="file" multiple><button class="ne_s">SAVE</button> <button class="sec ne_c">Close</button><div class="ne_m"></div></div>`;
+ const q=x=>box.querySelector(x);q('.ne_t').value=n.text||'';
+ const paint=()=>{q('.ne_l').innerHTML=(n.atts||[]).map(a=>`<span>${attHtml(a)}<button class="sec mini" data-del="${a.att_id}">Remove</button></span>`).join('')};paint();
+ q('.ne_l').onclick=async e=>{const id=e.target.dataset&&e.target.dataset.del;if(!id)return;await api('att_delete',{att_id:+id});n.atts=n.atts.filter(a=>a.att_id!==+id);paint()};
+ q('.ne_c').onclick=()=>{box.innerHTML='';done&&done()};
+ q('.ne_s').onclick=async()=>{const m=q('.ne_m');m.textContent='Saving...';
+  try{await api('note_save',{kind,ref_id:ref,text:q('.ne_t').value});await uploadFiles(kind,ref,Array.from(q('.ne_f').files||[]));box.innerHTML='';done&&done()}
+  catch(e){m.style.color='var(--bad)';m.textContent=e.message}}}
+function evNote(id,btn){openNoteEditor('event',id,btn.parentNode.querySelector('.evbox'),loadEvents)}
+async function sgRefreshRow(id,det){try{const n=await api('note_get',{kind:'alert',ref_id:id});const a=sg.rows.find(x=>x.alert_id===id);
+ if(a){a.ql_notes=a.ql_notes||{};a.ql_notes.own=(n.text||(n.atts||[]).length)?n:null;det.querySelector('.sgn').innerHTML=alertNotes(a)}}catch(e){}}
+function sgNote(id,btn){const det=btn.closest('details');openNoteEditor('alert',id,det.querySelector('.sgbox'),()=>sgRefreshRow(id,det))}
+function recPanel(id,btn){const a=sg.rows.find(x=>x.alert_id===id);if(!a)return;const det=btn.closest('details'),box=det.querySelector('.sgbox');const opt=a.side&&a.strike;
+ const prev=(a.ql_notes&&a.ql_notes.own&&a.ql_notes.own.text)||'';
+ box.innerHTML=`<div class="nb"><b>Record as event</b> <small>Move start = the signal time. Change anything that is wrong.</small>
+  <div class="row"><div><label>Symbol</label><input class="r_sym" value="${esc(a.instrument||'NIFTY')}"></div><div><label>Expiry</label><input class="r_exp" value="${esc(a.expiry||'')}"></div></div>
+  <div class="row"><div><label>Date</label><input class="r_d" type="date" value="${esc(a.date||'')}"></div><div><label>Start</label><input class="r_st" type="time" step="1" value="${esc((a.time||'').slice(0,8))}"></div><div><label>End</label><input class="r_en" type="time" step="1"></div></div>
+  <div class="row"><div><label>Source</label><select class="r_src"><option ${opt?'':'selected'}>SPOT</option><option ${opt?'selected':''}>OPTION</option></select></div>
+  <div><label>Side</label><select class="r_sd"><option value="">-</option><option ${a.side==='CE'?'selected':''}>CE</option><option ${a.side==='PE'?'selected':''}>PE</option></select></div>
+  <div><label>Strike</label><input class="r_sk" type="number" value="${esc(a.strike??'')}"></div></div>
+  <label>Comment</label><textarea class="r_c" rows="3" placeholder="Why is this a good event to learn?"></textarea>
+  <label>Attachments</label><input class="r_f" type="file" multiple>
+  <button class="r_go">RECORD EVENT</button> <button class="sec r_x">Cancel</button><div class="r_m"></div></div>`;
+ const q=x=>box.querySelector(x),m=q('.r_m');q('.r_c').value=prev;q('.r_x').onclick=()=>{box.innerHTML=''};
+ q('.r_go').onclick=async()=>{const d=q('.r_d').value,st=q('.r_st').value,en=q('.r_en').value;if(!d||!st){m.textContent='Date and start are required.';return}
+  const f=t=>t.length===5?t+':00':t;q('.r_go').disabled=true;m.style.color='var(--mut)';m.textContent='Saving attachments, recording and training... this can take a while.';
+  try{await uploadFiles('alert',id,Array.from(q('.r_f').files||[]));
+   const r=await api('record_event',{symbol:q('.r_sym').value,start:`${d} ${f(st)}`,end:en?`${d} ${f(en)}`:null,expiry:q('.r_exp').value||null,
+    event_source:q('.r_src').value,option_type:q('.r_sd').value||null,option_strike:q('.r_sk').value||null,comment:q('.r_c').value||null,from_alert:id});
+   m.style.color='var(--ok)';m.textContent=`Event #${r.event_id} recorded → ${r.status}. ${r.status==='PENDING'?'Not usable yet (usually too few snapshots around that time).':'Comment and attachments saved with it.'}`;
+   q('.r_go').style.display='none';sgRefreshRow(id,det)}
+  catch(e){m.style.color='var(--bad)';m.textContent='Error: '+e.message;q('.r_go').disabled=false}}}
+
+/* ---- Signals page: every alert ever stored, with filters and export ---- */
+let sg={rows:[],total:0,all:0},sgTimer=null,sgLast=null;
+const nz=v=>(v===null||v===undefined||v==='')?'-':v;
+const sgFilters=()=>({date_from:$('sg_from').value||null,date_to:$('sg_to').value||null,side:$('sg_side').value||null,alert_type:$('sg_type').value||null,q:$('sg_q').value||null});
+function sgRow(a){const side=esc(a.side||'');const pct=a.match_pct!=null?a.match_pct.toFixed(0)+'%':'';
+ const cell=(k,v)=>`<div><b>${k}</b>${esc(nz(v))}</div>`;
+ return `<details class="sig ${side}"><summary><span class="t">${esc((a.time||'').slice(0,8))}</span><b>#${a.alert_id} ${esc(a.instrument||'')} ${esc(a.strike??'')} ${side}</b><span class="m">${esc(pct)}</span></summary>
+ <div class="sgrid">${cell('Date',a.date)}${cell('Time',a.time)}${cell('Expiry',a.expiry)}${cell('Spot',a.spot)}${cell('Type',a.alert_type)}${cell('Stage',a.stage)}
+ ${cell('Confidence',a.confidence)}${cell('Confirmation',a.confirmation)}${cell('Entry',a.entry)}${cell('Stop loss',a.sl)}${cell('Target',a.target)}${cell('Risk:Reward',a.rr)}
+ ${cell('Status',a.status)}${cell('Outcome',a.outcome)}${cell('Your verdict',a.verdict)}${cell('Matched events',a.matched_events)}</div>
+ <div class="sgrid" style="grid-template-columns:1fr">${cell('Match sequence',a.sequence)}</div>
+ <div class="rs">${esc(String(a.reason||a.stage_reason||'').slice(0,600))}</div><div class="sgn">${alertNotes(a)}</div><div class="sgbox"></div>
+ <button class="sec mini" onclick="sgNote(${a.alert_id},this)">Comment / attach</button> <button class="sec mini" onclick="recPanel(${a.alert_id},this)">Record as event</button></details>`}
+function sgRender(){let last='',h='';for(const a of sg.rows){if(a.date!==last){last=a.date;h+=`<div class="sgd">${esc(a.date||'-')}</div>`}h+=sgRow(a)}
+ $('sg_list').innerHTML=h||'<small>No signals match.</small>';$('sg_more').style.display=sg.rows.length<sg.total?'block':'none';
+ $('sg_count').textContent=`Showing ${sg.rows.length} of ${sg.total}`+(sg.total!==sg.all?` (filtered, ${sg.all} in total)`:' signals')}
+async function loadSignals(more){try{const off=more?sg.rows.length:0;
+  const r=await api('signals',Object.assign({limit:100,offset:off},sgFilters()));
+  sg.rows=more?sg.rows.concat(r.rows):r.rows;sg.total=r.total;sg.all=r.total_all;
+  const cur=$('sg_type').value,opts=['<option value="">All</option>'].concat((r.types||[]).map(t=>`<option>${esc(t)}</option>`));
+  if(!more&&(sgLast||[]).join('|')!==(r.types||[]).join('|')){$('sg_type').innerHTML=opts.join('');$('sg_type').value=cur;sgLast=r.types||[]}
+  sgRender()}catch(e){$('sg_list').textContent=e.message}}
+['sg_from','sg_to','sg_side','sg_type'].forEach(i=>$(i).onchange=()=>loadSignals(false));
+$('sg_q').oninput=()=>{clearTimeout(sgTimer);sgTimer=setTimeout(()=>loadSignals(false),300)};
+$('sg_more').onclick=()=>loadSignals(true);
+$('sg_clear').onclick=()=>{['sg_from','sg_to','sg_side','sg_type','sg_q'].forEach(i=>$(i).value='');loadSignals(false)};
+async function sgExport(fmt,share){const m=$('sg_msg');m.style.color='var(--mut)';m.textContent='Exporting...';
+ try{const r=await api('export_signals',Object.assign({fmt},sgFilters()));
+  if(!r.count){m.style.color='var(--warn)';m.textContent='Nothing to export for this filter.';return}
+  m.style.color='var(--ok)';m.textContent=`${r.count} signals saved: Export/${r.name}`;
+  if(window.QLAndroid){try{QLAndroid.saveExport(r.path,r.mime,!!share)}catch(e){m.textContent+=' (could not copy to Downloads: '+e.message+')'}}}
+ catch(e){m.style.color='var(--bad)';m.textContent=e.message}}
+window.onExportDone=(ok,msg)=>{const m=$('sg_msg');m.style.color=ok?'var(--ok)':'var(--warn)';m.textContent=msg};
+$('sg_csv').onclick=()=>sgExport('csv',false);$('sg_json').onclick=()=>sgExport('json',false);$('sg_share').onclick=()=>sgExport('csv',true);
+
+applyTheme();loadSettings();refresh();setInterval(()=>{if($('live').classList.contains('act'))refresh()},3000);
+</script></body></html>

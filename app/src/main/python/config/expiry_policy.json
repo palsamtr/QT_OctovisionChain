@@ -1,0 +1,5 @@
+{
+  "operational_expiry_count": 2,
+  "selection": "nearest_and_next_valid_future_expiry",
+  "store_additional_expiries": false
+}

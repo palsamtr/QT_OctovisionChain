@@ -1,0 +1,74 @@
+{
+  "source": "DHAN",
+  "records": {
+    "timestamp": "13-Oct-2026 10:03:08",
+    "underlyingValue": 25650.0,
+    "expiryDates": [
+      "13-Oct-2026"
+    ],
+    "data": [
+      {
+        "strikePrice": 25650.0,
+        "expiryDate": "13-Oct-2026",
+        "CE": {
+          "strikePrice": 25650.0,
+          "expiryDate": "13-Oct-2026",
+          "openInterest": 3786445.0,
+          "changeinOpenInterest": 3384225.0,
+          "totalTradedVolume": 117567970.0,
+          "impliedVolatility": 9.79,
+          "lastPrice": 134.0,
+          "change": -110.85,
+          "bidprice": 133.55,
+          "bidQty": 1625.0,
+          "askPrice": 134.0,
+          "askQty": 1365.0,
+          "delta": null,
+          "theta": null,
+          "gamma": null,
+          "vega": null
+        }
+      },
+      {
+        "strikePrice": 25700.0,
+        "expiryDate": "13-Oct-2026",
+        "CE": {
+          "strikePrice": 25700.0,
+          "expiryDate": "13-Oct-2026",
+          "openInterest": 1000.0,
+          "changeinOpenInterest": 100.0,
+          "totalTradedVolume": 5000.0,
+          "impliedVolatility": 10.5,
+          "lastPrice": 100.0,
+          "change": -20.0,
+          "bidprice": 99.5,
+          "bidQty": 200.0,
+          "askPrice": 100.5,
+          "askQty": 150.0,
+          "delta": 0.45,
+          "theta": -12.0,
+          "gamma": 0.001,
+          "vega": 11.0
+        },
+        "PE": {
+          "strikePrice": 25700.0,
+          "expiryDate": "13-Oct-2026",
+          "openInterest": 2000.0,
+          "changeinOpenInterest": -100.0,
+          "totalTradedVolume": 7000.0,
+          "impliedVolatility": 11.0,
+          "lastPrice": 140.0,
+          "change": 10.0,
+          "bidprice": 139.5,
+          "bidQty": 90.0,
+          "askPrice": 140.5,
+          "askQty": 80.0,
+          "delta": -0.55,
+          "theta": null,
+          "gamma": null,
+          "vega": null
+        }
+      }
+    ]
+  }
+}
