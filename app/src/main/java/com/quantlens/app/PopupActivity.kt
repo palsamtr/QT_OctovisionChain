@@ -2,8 +2,16 @@ package com.quantlens.app
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -64,8 +72,30 @@ class PopupActivity : Activity() {
         val item = (i.getStringExtra("title") ?: "") + "\n\n" + (i.getStringExtra("detail") ?: "")
         items.remove(item)
         items.add(0, item)
-        text.text = items.joinToString("\n\n\n")
+        val page = SpannableStringBuilder()
+        for (entry in items) {
+            if (page.isNotEmpty()) page.append("\n\n\n")
+            val start = page.length
+            val head = entry.substringBefore('\n')
+            page.append(entry)
+            styleHeadline(page, start, start + head.length, head)
+        }
+        text.text = page
         scroll.scrollTo(0, 0)
+    }
+
+    /** Big bold headline: green highlight for CE, red for PE, plain if neither (e.g. the test alert). */
+    private fun styleHeadline(page: SpannableStringBuilder, from: Int, to: Int, head: String) {
+        val flag = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        page.setSpan(RelativeSizeSpan(1.6f), from, to, flag)
+        page.setSpan(StyleSpan(Typeface.BOLD), from, to, flag)
+        val color = when {
+            head.endsWith(" CE") -> Color.rgb(27, 130, 60)
+            head.endsWith(" PE") -> Color.rgb(198, 40, 40)
+            else -> return
+        }
+        page.setSpan(BackgroundColorSpan(color), from, to, flag)
+        page.setSpan(ForegroundColorSpan(Color.WHITE), from, to, flag)
     }
 
     override fun onStart() { super.onStart(); visible = true }
