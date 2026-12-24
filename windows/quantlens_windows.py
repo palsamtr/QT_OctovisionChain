@@ -1,35 +1,13 @@
 """QuantLens for Windows: same engine and screens as the phone app, plus popup and TradingView switching."""
 import json, os, shutil, subprocess, sys, threading, time, webbrowser
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python"))
 from ql_android import server  # noqa: E402
+from ql_android.tv import chart_symbols  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
-
-
-def chart_symbols(n):
-    """(signal symbol, opposite symbol) for TradingView, e.g. NSE:NIFTY261229C25550. None if data is missing."""
-    side = str(n.get("side") or "").upper()
-    inst = str(n.get("instrument") or "").upper().replace(" ", "")
-    exp = None
-    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%d %b %Y"):
-        try:
-            exp = datetime.strptime(str(n.get("expiry")).strip()[:11].strip(), fmt)
-            break
-        except ValueError:
-            pass
-    try:
-        strike = f"{float(n.get('strike')):g}"
-    except (TypeError, ValueError):
-        return None
-    if side not in ("CE", "PE") or not inst or not exp:
-        return None
-    base = f"{'BSE' if inst in ('SENSEX', 'BANKEX') else 'NSE'}:{inst}{exp:%y%m%d}"
-    cp = ("C", "P") if side == "CE" else ("P", "C")
-    return base + cp[0] + strike, base + cp[1] + strike
 
 
 class Bridge(BaseHTTPRequestHandler):
@@ -56,6 +34,8 @@ def open_window(url):
 
 def main():
     import tkinter as tk
+    from app_paths import ensure_std_streams
+    ensure_std_streams()  # a windowed exe has no console to print to
     home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QuantLens"
     port, token = server.start(home)
     url = f"http://127.0.0.1:{port}/?t={token}"
@@ -82,10 +62,19 @@ def main():
         tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
         w.bell()
 
-    def handle(n):
+    def send_chart(n):
         pair = chart_symbols(n)
         if pair:
             LATEST.update(id=time.time(), left=pair[0], right=pair[1])
+        return pair
+
+    def tv_button(**signal):                       # the TV button switches both panes
+        return {"sent": bool(send_chart(signal))}
+
+    server._STATE["session"].tv = tv_button
+
+    def handle(n):
+        send_chart(n)
         popup(n)
 
     def poll():
