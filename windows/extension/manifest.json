@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "QuantLens chart switcher",
+  "version": "1.0",
+  "host_permissions": ["http://127.0.0.1/*", "https://*.tradingview.com/*"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["https://*.tradingview.com/chart/*"], "js": ["relay.js"] },
+    { "matches": ["https://*.tradingview.com/chart/*"], "js": ["chart.js"], "world": "MAIN" }
+  ],
+  "browser_specific_settings": { "gecko": { "id": "switcher@quantlens", "strict_min_version": "128.0" } }
+}

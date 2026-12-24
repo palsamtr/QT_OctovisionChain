@@ -697,6 +697,9 @@ class Session:
             with self._notes_lock:
                 self._notes.append({"alert_id": aid, "title": f"QuantLens alert #{aid}: {title}", "body": body,
                                     "detail": detail,
+                                    "instrument": r.get("instrument"), "expiry": r.get("expiry"),
+                                    "strike": r.get("recommended_strike"),
+                                    "side": r.get("recommended_side") or r.get("directional_side"),
                                     **self._note_flags()})
 
     # ------------------------------------------------------------------ live loop (app.py fetch_once + _run_live_analysis, unchanged order)

@@ -96,6 +96,12 @@ class MainActivity : Activity() {
 
     /** Only used by the app's own Settings page: reports phone state and opens the system settings pages. */
     inner class Bridge {
+        @JavascriptInterface fun openTv(symbol: String) {
+            runOnUiThread {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://in.tradingview.com/chart/?symbol=" + Uri.encode(symbol)))) }
+                catch (_: Throwable) { }
+            }
+        }
         @JavascriptInterface fun info(): String {
             val nm = getSystemService(NotificationManager::class.java)
             val pm = getSystemService(POWER_SERVICE) as PowerManager
