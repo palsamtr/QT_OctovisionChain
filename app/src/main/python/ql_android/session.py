@@ -653,6 +653,12 @@ class Session:
         return {"queued": True, "reason": "Sent. It should appear within a couple of seconds."}
 
     # ------------------------------------------------------------------ notifications for the Android shell
+    def tv(self, instrument=None, strike=None, side=None, expiry=None):
+        """TV button on the phone: the page opens the signal-side chart."""
+        from .tv import chart_symbols
+        pair = chart_symbols({"instrument": instrument, "strike": strike, "side": side, "expiry": expiry})
+        return {"symbol": pair[0] if pair else None}
+
     def pop_notifications(self):
         with self._notes_lock:
             out = list(self._notes)

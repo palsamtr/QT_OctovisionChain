@@ -28,6 +28,7 @@ API = {
     "att_delete": ("att_delete", ["att_id"]), "att_path": ("att_path", ["att_id"]),
     "learning": ("learning_summary", []), "expiries": ("expiries", ["symbol"]),
     "alerts": ("alerts", ["limit"]),
+    "tv": ("tv", ["instrument", "strike", "side", "expiry"]),
     "signals": ("signals", ["date_from", "date_to", "side", "alert_type", "q", "limit", "offset"]),
     "export_signals": ("export_signals", ["fmt", "date_from", "date_to", "side", "alert_type", "q"]), "eod": ("eod", ["trading_date", "scope"]),
     "feedback": ("feedback", ["alert_id", "verdict", "note"]), "auto_score": ("auto_score", ["days"]),

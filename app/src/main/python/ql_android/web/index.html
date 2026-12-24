@@ -202,7 +202,7 @@ function sigTime(ts){const t=String(ts||'');const m=/^(\d{4}-\d{2}-\d{2})[ T](\d
 function renderSignals(al){al=(al||[]).slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))||(b.alert_id-a.alert_id)).slice(0,sigN);
  $('sigs').innerHTML=al.map(a=>{const side=String(a.recommended_side||'').toUpperCase();const sim=a.best_similarity!=null?(100*a.best_similarity).toFixed(0)+'%':'';
   return `<details class="sig ${side}" data-id="${a.alert_id}" ${openSig.has(String(a.alert_id))?'open':''}><summary><span class="t">${esc(sigTime(a.created_at))}</span>
-  <b>#${a.alert_id} ${esc(a.instrument)} ${esc(a.recommended_strike??'')} ${esc(side)}</b><span class="m">${esc(sim)}</span></summary>
+  <b>#${a.alert_id} ${esc(a.instrument)} ${esc(a.recommended_strike??'')} ${esc(side)}</b><span class="m">${esc(sim)}</span> <button class="sec mini" onclick="event.preventDefault();event.stopPropagation();tv(this)" data-tv="${esc(JSON.stringify({instrument:a.instrument,strike:a.recommended_strike,side:side,expiry:a.expiry})).replace(/"/g,'&quot;')}">TV</button></summary>
   <span class="tag">${esc(a.alert_type||'')}</span><div class="rs">${esc(String(a.reason||'').slice(0,400))}</div>${alertNotes(a)}
   <button class="sec mini" onclick="fb(${a.alert_id},'CORRECT')">Correct</button> <button class="sec mini" onclick="fb(${a.alert_id},'WRONG')">Wrong</button></details>`}).join('')||'<small>No signals yet.</small>'}
 $('sigs').addEventListener('toggle',e=>{const d=e.target;if(d.dataset&&d.dataset.id){d.open?openSig.add(d.dataset.id):openSig.delete(d.dataset.id)}},true);
@@ -337,13 +337,15 @@ function recPanel(id,btn){const a=sg.rows.find(x=>x.alert_id===id);if(!a)return;
    q('.r_go').style.display='none';sgRefreshRow(id,det)}
   catch(e){m.style.color='var(--bad)';m.textContent='Error: '+e.message;q('.r_go').disabled=false}}}
 
+async function tv(b){try{const r=await api('tv',JSON.parse(b.dataset.tv));
+ if(r.symbol&&window.QLAndroid)QLAndroid.openTv(r.symbol);else if(!r.symbol&&!r.sent)alert('This signal has no strike, side or expiry.')}catch(e){alert(e.message)}}
 /* ---- Signals page: every alert ever stored, with filters and export ---- */
 let sg={rows:[],total:0,all:0},sgTimer=null,sgLast=null;
 const nz=v=>(v===null||v===undefined||v==='')?'-':v;
 const sgFilters=()=>({date_from:$('sg_from').value||null,date_to:$('sg_to').value||null,side:$('sg_side').value||null,alert_type:$('sg_type').value||null,q:$('sg_q').value||null});
 function sgRow(a){const side=esc(a.side||'');const pct=a.match_pct!=null?a.match_pct.toFixed(0)+'%':'';
  const cell=(k,v)=>`<div><b>${k}</b>${esc(nz(v))}</div>`;
- return `<details class="sig ${side}"><summary><span class="t">${esc((a.time||'').slice(0,8))}</span><b>#${a.alert_id} ${esc(a.instrument||'')} ${esc(a.strike??'')} ${side}</b><span class="m">${esc(pct)}</span></summary>
+ return `<details class="sig ${side}"><summary><span class="t">${esc((a.time||'').slice(0,8))}</span><b>#${a.alert_id} ${esc(a.instrument||'')} ${esc(a.strike??'')} ${side}</b><span class="m">${esc(pct)}</span> <button class="sec mini" onclick="event.preventDefault();event.stopPropagation();tv(this)" data-tv="${esc(JSON.stringify({instrument:a.instrument,strike:a.strike,side:a.side,expiry:a.expiry})).replace(/"/g,'&quot;')}">TV</button></summary>
  <div class="sgrid">${cell('Date',a.date)}${cell('Time',a.time)}${cell('Expiry',a.expiry)}${cell('Spot',a.spot)}${cell('Type',a.alert_type)}${cell('Stage',a.stage)}
  ${cell('Confidence',a.confidence)}${cell('Confirmation',a.confirmation)}${cell('Entry',a.entry)}${cell('Stop loss',a.sl)}${cell('Target',a.target)}${cell('Risk:Reward',a.rr)}
  ${cell('Status',a.status)}${cell('Outcome',a.outcome)}${cell('Your verdict',a.verdict)}${cell('Matched events',a.matched_events)}</div>
