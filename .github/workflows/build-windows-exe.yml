@@ -1,0 +1,23 @@
+name: Build Windows EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths: ["windows/**", "app/src/main/python/**", ".github/workflows/build-windows-exe.yml"]
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyinstaller==6.11.1 requests==2.32.3
+      - run: >
+          pyinstaller --onefile --windowed --name QuantLens
+          --paths app/src/main/python --collect-submodules ql_android
+          --add-data "$PWD/app/src/main/python/ql_android/web;ql_android/web"
+          --add-data "$PWD/app/src/main/python/config;config"
+          windows/quantlens_windows.py
+      - run: Copy-Item -Recurse windows/extension dist/extension
+      - uses: actions/upload-artifact@v4
+        with: { name: QuantLens-Windows, path: dist/ }
