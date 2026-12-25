@@ -36,6 +36,7 @@ API = {
     "fingerprint": ("set_fingerprint_alerts", ["on"]),
     "shared_info": ("shared_info", []), "export_db": ("export_databases", ["folder"]),
     "pick_folder": ("pick_folder", []),
+    "pc_tone": ("pc_tone", ["action"]),
     "import_folder": ("import_from_folder", ["folder"]),
     "settings": ("get_settings", []), "save_settings": ("set_settings", ["values"]),
     "test_notification": ("test_notification", []),

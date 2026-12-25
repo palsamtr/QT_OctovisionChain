@@ -272,12 +272,13 @@ $('s_test').onclick=async()=>{try{await $('s_save').onclick();const r=await api(
 let toneName='';
 function showTone(){let t=toneName?toneName:'Phone default sound';
  if(window.QLAndroid&&toneName){try{if(!JSON.parse(QLAndroid.toneInfo()).exists)t=toneName+' (file missing - choose it again)'}catch(e){}}
- $('s_tonename').textContent=t;$('s_tonebtns').style.display=window.QLAndroid?'block':'none';$('s_tonehint').style.display=window.QLAndroid?'none':'block'}
+ $('s_tonename').textContent=t;$('s_tonebtns').style.display='block';$('s_tonehint').style.display='none'}
 window.onToneChosen=async name=>{toneName=name;showTone();try{await api('save_settings',{values:{tone_name:name}});$('s_savemsg').style.color='var(--ok)';$('s_savemsg').textContent='Tone saved: '+name}catch(e){$('s_savemsg').textContent=e.message}};
 window.onToneError=msg=>{$('s_savemsg').style.color='var(--bad)';$('s_savemsg').textContent='Tone not set: '+msg};
-$('t_pick').onclick=()=>QLAndroid.pickTone();
-$('t_play').onclick=()=>{if(!QLAndroid.playTone($('s_tstream').value,parseInt($('s_tsec').value||10)))$('s_savemsg').textContent='No tone file chosen yet.'};
-$('t_clear').onclick=async()=>{QLAndroid.clearTone();toneName='';showTone();try{await api('save_settings',{values:{tone_name:''}})}catch(e){}};
+async function pcTone(action){try{const r=await api('pc_tone',{action});if(r.name!==undefined){toneName=r.name;showTone()}$('s_savemsg').textContent=r.message||''}catch(e){$('s_savemsg').textContent=e.message}}
+$('t_pick').onclick=()=>window.QLAndroid?QLAndroid.pickTone():pcTone('pick');
+$('t_play').onclick=()=>{if(!window.QLAndroid)return pcTone('play');if(!QLAndroid.playTone($('s_tstream').value,parseInt($('s_tsec').value||10)))$('s_savemsg').textContent='No tone file chosen yet.'};
+$('t_clear').onclick=async()=>{if(!window.QLAndroid)return pcTone('clear');QLAndroid.clearTone();toneName='';showTone();try{await api('save_settings',{values:{tone_name:''}})}catch(e){}};
 function androidStatus(){if(!window.QLAndroid)return;$('s_android').style.display='block';$('s_upd').style.display='block';updLoad();showTone();
  try{const i=JSON.parse(QLAndroid.info());const row=(t,ok,bad)=>`<div style="color:${ok?'var(--ok)':'var(--bad)'}">${ok?'OK':'FIX'} - ${t}${ok?'':' '+bad}</div>`;
   $('s_astat').innerHTML=row('Notification permission',i.permission,'(tap Allow notifications)')+row('Notifications switched on for this app',i.enabled,'(open Notification & sound settings)')+

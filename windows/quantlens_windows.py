@@ -1,5 +1,5 @@
 """QuantLens for Windows: same engine and screens as the phone app, plus popup and TradingView switching."""
-import json, os, queue, shutil, subprocess, sys, threading, time, webbrowser
+import ctypes, json, os, queue, shutil, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -61,7 +61,8 @@ def main():
         box.config(state="disabled")
         box.pack(fill="both", expand=True)
         tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
-        w.bell()
+        if server._STATE["session"].get_settings().get("notify_sound", True) and not play_tone():
+            w.bell()
 
     def send_chart(n):
         pair = chart_symbols(n)
@@ -76,25 +77,71 @@ def main():
 
     asks = queue.Queue()                           # dialogs must run on the window's own thread
 
-    def pick_folder():
+    def on_ui(fn):
         done, out = threading.Event(), {}
-        asks.put((done, out))
+        asks.put((fn, done, out))
         done.wait()
-        return {"available": True, "folder": out.get("folder")}
+        return out.get("value")
+
+    def ask(dialog, **options):
+        root.attributes("-topmost", True)
+        try:
+            return dialog(parent=root, **options) or None
+        finally:
+            root.attributes("-topmost", False)
+
+    def pick_folder():
+        folder = on_ui(lambda: ask(filedialog.askdirectory, title="QuantLens: choose folder"))
+        return {"available": True, "folder": folder}
 
     def serve_dialogs():
         try:
             if not asks.empty():
-                done, out = asks.get()
+                fn, done, out = asks.get()
                 try:
-                    root.attributes("-topmost", True)
-                    out["folder"] = filedialog.askdirectory(parent=root, title="QuantLens: choose folder") or None
-                    root.attributes("-topmost", False)
+                    out["value"] = fn()
                 finally:
                     done.set()
         finally:
             root.after(200, serve_dialogs)
 
+    def tone_file():
+        return next(iter(home.glob("pc_tone.*")), None)
+
+    def mci(command):                               # Windows' built-in player: WAV and MP3
+        return ctypes.windll.winmm.mciSendStringW(command, None, 0, None)
+
+    def play_tone():
+        f = tone_file()
+        if not f:
+            return False
+        mci("close qltone")
+        if mci(f'open "{f}" type mpegvideo alias qltone') or mci("play qltone"):
+            return False
+        seconds = float(server._STATE["session"].get_settings().get("tone_max_seconds", 10))
+        root.after(int(seconds * 1000), lambda: mci("close qltone"))
+        return True
+
+    def pc_tone(action=None):
+        if action == "play":
+            return {"message": "" if on_ui(play_tone) else "No tone chosen, or the file cannot be played."}
+        path = None
+        if action == "pick":
+            path = on_ui(lambda: ask(filedialog.askopenfilename, title="QuantLens: choose tone",
+                                     filetypes=[("Sound files", "*.wav *.mp3")]))
+            if not path:
+                return {"message": "Cancelled."}
+        on_ui(lambda: mci("close qltone"))
+        for old in home.glob("pc_tone.*"):
+            old.unlink()
+        name = ""
+        if path:
+            name = Path(path).name
+            shutil.copyfile(path, home / ("pc_tone" + Path(path).suffix.lower()))
+        server._STATE["session"].set_settings({"tone_name": name})
+        return {"name": name, "message": "Tone saved: " + name if name else "Tone removed."}
+
+    server._STATE["session"].pc_tone = pc_tone
     server._STATE["session"].pick_folder = pick_folder
 
     def handle(n):

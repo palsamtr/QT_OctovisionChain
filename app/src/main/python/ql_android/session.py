@@ -677,6 +677,10 @@ class Session:
         """Folder dialog on the PC (the Windows app replaces this). The phone uses Android's own picker."""
         return {"available": False, "folder": None}
 
+    def pc_tone(self, action=None):
+        """Alert tone on the PC (the Windows app replaces this). The phone uses Android's own picker."""
+        return {"available": False}
+
     def pop_notifications(self):
         with self._notes_lock:
             out = list(self._notes)
