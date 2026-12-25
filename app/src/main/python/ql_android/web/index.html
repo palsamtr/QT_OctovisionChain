@@ -144,12 +144,12 @@ details.sig .d{font:12px ui-monospace,monospace;color:var(--mut);white-space:now
 </section>
 
 <section id="data">
-  <div class="card"><b>Phone folder</b><br><small>Copy your PC databases into the <b>Import</b> folder (USB cable), then press Import. Export copies the app's databases to <b>Export</b> so you can copy them back to the PC.</small>
+  <div class="card"><b>Backup folder (phone and PC)</b><br><small>Export saves the databases and notes to a folder you choose. Import reads them from a folder you choose, whether they came from the phone or the PC. Import only adds rows and makes a safety backup first.</small>
     <div id="sh_path" style="margin:8px 0;font:12px ui-monospace,monospace;word-break:break-all"></div>
     <b style="font-size:13px">Import folder</b><div id="sh_in" style="font-size:13px;margin:4px 0"></div>
-    <button id="sh_imp">IMPORT FROM FOLDER</button>
+    <button id="sh_imp">CHOOSE FOLDER &amp; IMPORT</button>
     <div style="margin-top:10px"><b style="font-size:13px">Export folder</b></div><div id="sh_out" style="font-size:13px;margin:4px 0"></div>
-    <button class="sec" id="sh_exp">EXPORT DATABASES NOW</button><button class="sec" id="sh_ref">Refresh</button>
+    <button class="sec" id="sh_exp">CHOOSE FOLDER &amp; EXPORT</button><button class="sec" id="sh_ref">Refresh</button>
     <div id="sh_msg" style="margin-top:8px;font-size:13px;white-space:pre-wrap"></div></div>
   <div class="card"><b>Import databases</b><br><small>Pick your QuantLens .db files from the PC (market_raw, event_raw, forensic_relationship, ...). Merging only adds rows; importing the same file twice changes nothing. A safety backup is made first.</small>
     <input id="files" type="file" multiple style="margin-top:8px"><button id="imp">IMPORT</button>
@@ -245,9 +245,14 @@ async function loadShared(){try{const r=await api('shared_info');$('sh_path').te
 function impLines(r){const L=[`Safety backup: ${r.safety_backup}`];(r.market_raw||[]).forEach(m=>L.push(`Market data ${m.file.split('/').pop()}: +${m.imported||0} new, ${m.skipped||0} already present`));
  (r.library||[]).forEach(m=>L.push(`${m.source.split('/').pop()}: +${m.new_rows} rows`));(r.skipped||[]).forEach(f=>L.push('Ignored (not a QuantLens DB): '+f.split('/').pop()));return L.join('\n')}
 $('sh_ref').onclick=loadShared;
-$('sh_imp').onclick=async()=>{$('sh_imp').disabled=true;$('sh_msg').textContent='Importing from the Import folder...';try{const r=await api('import_folder');$('sh_msg').textContent=impLines(r)+'\nYour files in the Import folder were not changed.';refresh()}catch(e){$('sh_msg').textContent='Error: '+e.message}$('sh_imp').disabled=false};
-$('sh_exp').onclick=async()=>{$('sh_exp').disabled=true;$('sh_msg').textContent='Exporting...';try{const r=await api('export_db');
- $('sh_msg').textContent=`Saved ${r.files.length} file(s) to ${r.folder}`+(r.errors?'\nProblems: '+r.errors.join('; '):'');loadShared()}catch(e){$('sh_msg').textContent='Error: '+e.message}$('sh_exp').disabled=false};
+const shMsg=t=>$('sh_msg').textContent=t,shBusy=b=>{$('sh_imp').disabled=$('sh_exp').disabled=b};
+async function chooseDir(){const r=await api('pick_folder');if(r.available&&!r.folder){shMsg('Cancelled.');return null}return r}
+async function doImport(folder){shBusy(true);shMsg('Importing...');try{const r=await api('import_folder',{folder});shMsg(impLines(r)+(r.notes?`\nNotes restored: ${r.notes.notes}`:''));refresh()}catch(e){shMsg('Error: '+e.message)}shBusy(false)}
+window.onFolderPicked=p=>doImport(p);window.onFolderMsg=t=>{shMsg(t);loadShared()};
+$('sh_imp').onclick=async()=>{if(window.QLAndroid)return QLAndroid.importFrom();const d=await chooseDir();if(d)doImport(d.folder)};
+$('sh_exp').onclick=async()=>{let d={folder:null};if(!window.QLAndroid){d=await chooseDir();if(!d)return}
+ shBusy(true);shMsg('Exporting...');try{const r=await api('export_db',{folder:d.folder});shMsg(`Saved ${r.files.length} file(s) to ${r.folder}`+(r.errors?'\nProblems: '+r.errors.join('; '):''));loadShared();
+ if(window.QLAndroid){if(r.errors)shMsg('Export had problems: '+r.errors.join('; '));else QLAndroid.exportTo(r.folder)}}catch(e){shMsg('Error: '+e.message)}shBusy(false)};
 async function loadLog(){try{$('log').innerHTML=logHtml((await api('log',{n:200})).slice().reverse())}catch(e){}}
 $('reflog').onclick=loadLog;
 async function loadSettings(apply){try{const S=await api('settings');

@@ -145,10 +145,11 @@ class Session:
         return {"path": str(self.share_dir), "import": self._list_dbs(self.share_dir / "Import"),
                 "export": self._list_dbs(self.share_dir / "Export")}
 
-    def import_from_folder(self):
+    def import_from_folder(self, folder=None):
         """Import every .db in Import/ . Works on temporary COPIES, so your originals are never opened for writing."""
-        src = sorted(p for p in (self.share_dir / "Import").glob("*.db") if p.is_file())
-        nz = self.share_dir / "Import" / "quantlens_notes.zip"
+        source = Path(folder) if folder else self.share_dir / "Import"
+        src = sorted(p for p in source.glob("*.db") if p.is_file())
+        nz = source / "quantlens_notes.zip"
         if nz.is_file():                                       # comments + attachments exported by the app
             try:
                 r = self.notes.import_bundle(nz)
@@ -158,7 +159,7 @@ class Session:
             except Exception as exc:
                 self.log("WARN", f"notes import failed: {exc}")
         if not src:
-            raise ValueError(f"No .db files found in {self.share_dir / 'Import'}. Copy your PC database files there first.")
+            raise ValueError(f"No .db files found in {source}. Copy your PC database files there first.")
         tmp = Path(tempfile.mkdtemp(prefix="imp_", dir=str(self.home)))
         try:
             copies = []
@@ -170,11 +171,13 @@ class Session:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def export_databases(self):
+    def export_databases(self, folder=None):
         """Consistent copies of the live databases into Export/ (SQLite backup API: safe even while live is running)."""
         import sqlite3
-        out = {"folder": str(self.share_dir / "Export"), "files": []}
-        dest_dir = self.share_dir / "Export"
+        dest_dir = Path(folder) if folder else self.share_dir / "Export"
+        if dest_dir.resolve() == Path(self.db_dir).resolve():
+            raise ValueError("Choose another folder: this one holds the app's working databases.")
+        out = {"folder": str(dest_dir), "files": []}
         dest_dir.mkdir(parents=True, exist_ok=True)
         for src_path in sorted(self.db_dir.glob("*.db")):
             final = dest_dir / src_path.name
@@ -217,6 +220,17 @@ class Session:
         paths = [str(Path(p)) for p in paths]
         if not paths:
             raise ValueError("No database files were selected.")
+        notes = None                             # the notes .zip is not a database: restore it separately
+        for z in [p for p in paths if p.lower().endswith(".zip")]:
+            paths.remove(z)
+            try:
+                notes = self.notes.import_bundle(Path(z))
+            except Exception as exc:
+                self.log("WARN", f"notes import failed: {exc}")
+        if not paths:
+            if notes is None:
+                raise ValueError("No database files were selected.")
+            return {"notes": notes, "safety_backup": "not needed (notes only)"}
         with self._heavy:
             live = {str((self.db_dir / n).resolve()) for n in ("market_raw.db", "event_raw.db", "forensic_relationship.db")}
             files = [p for p in paths if str(Path(p).resolve()) not in live]
@@ -658,6 +672,10 @@ class Session:
         from .tv import chart_symbols
         pair = chart_symbols({"instrument": instrument, "strike": strike, "side": side, "expiry": expiry})
         return {"symbol": pair[0] if pair else None}
+
+    def pick_folder(self):
+        """Folder dialog on the PC (the Windows app replaces this). The phone uses Android's own picker."""
+        return {"available": False, "folder": None}
 
     def pop_notifications(self):
         with self._notes_lock:

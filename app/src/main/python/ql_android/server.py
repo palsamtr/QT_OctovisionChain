@@ -34,8 +34,9 @@ API = {
     "feedback": ("feedback", ["alert_id", "verdict", "note"]), "auto_score": ("auto_score", ["days"]),
     "start_live": ("start_live", ["symbol", "expiry", "interval"]), "stop_live": ("stop_live", []),
     "fingerprint": ("set_fingerprint_alerts", ["on"]),
-    "shared_info": ("shared_info", []), "export_db": ("export_databases", []),
-    "import_folder": ("import_from_folder", []),
+    "shared_info": ("shared_info", []), "export_db": ("export_databases", ["folder"]),
+    "pick_folder": ("pick_folder", []),
+    "import_folder": ("import_from_folder", ["folder"]),
     "settings": ("get_settings", []), "save_settings": ("set_settings", ["values"]),
     "test_notification": ("test_notification", []),
 }

@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import java.io.File
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.Bundle
 import android.app.NotificationManager
@@ -95,7 +97,48 @@ class MainActivity : Activity() {
     }
 
     /** Only used by the app's own Settings page: reports phone state and opens the system settings pages. */
+    private var exportSource = ""
+
+    private fun pickTree(code: Int) = runOnUiThread {
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), code) }
+        catch (_: Throwable) { js("window.onFolderMsg('No folder picker on this phone.')") }
+    }
+
+    /** Export: copy the exported files into the chosen folder. Import: copy them out of it for the engine. */
+    private fun copyTree(tree: Uri, export: Boolean) = Thread {
+        try {
+            val dirId = DocumentsContract.getTreeDocumentId(tree)
+            val found = HashMap<String, Uri>()
+            contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId),
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null)?.use { c ->
+                while (c.moveToNext()) found[c.getString(1)] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+            }
+            fun wanted(n: String) = n.endsWith(".db") || n == "quantlens_notes.zip"
+            if (export) {
+                val dir = DocumentsContract.buildDocumentUriUsingTree(tree, dirId)
+                val files = File(exportSource).listFiles()?.filter { wanted(it.name) } ?: emptyList()
+                for (f in files) {
+                    val doc = found[f.name]
+                        ?: DocumentsContract.createDocument(contentResolver, dir, "application/octet-stream", f.name)
+                        ?: throw Exception("cannot create ${f.name}")
+                    contentResolver.openOutputStream(doc, "wt")!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+                }
+                js("window.onFolderMsg(${JSONObject.quote("Saved ${files.size} file(s) to the chosen folder.")})")
+            } else {
+                val target = File(cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
+                for ((name, doc) in found) if (wanted(name))
+                    contentResolver.openInputStream(doc)!!.use { i -> File(target, name).outputStream().use { i.copyTo(it) } }
+                js("window.onFolderPicked(${JSONObject.quote(target.absolutePath)})")
+            }
+        } catch (e: Throwable) {
+            js("window.onFolderMsg(${JSONObject.quote("Error: " + e.message)})")
+        }
+    }.start()
+
     inner class Bridge {
+        @JavascriptInterface fun exportTo(source: String) { exportSource = source; pickTree(43) }
+        @JavascriptInterface fun importFrom() { pickTree(44) }
         @JavascriptInterface fun openTv(symbol: String) {
             runOnUiThread {
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://in.tradingview.com/chart/?symbol=" + Uri.encode(symbol)))) }
@@ -203,6 +246,12 @@ class MainActivity : Activity() {
 
     @Deprecated("kept to avoid an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 43 || requestCode == 44) {
+            val tree = data?.data
+            if (resultCode == RESULT_OK && tree != null) copyTree(tree, requestCode == 43)
+            else js("window.onFolderMsg('Cancelled.')")
+            return
+        }
         if (requestCode == 42) {
             val uris = mutableListOf<Uri>()
             if (resultCode == RESULT_OK && data != null) {

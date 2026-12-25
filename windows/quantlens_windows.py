@@ -1,5 +1,5 @@
 """QuantLens for Windows: same engine and screens as the phone app, plus popup and TradingView switching."""
-import json, os, shutil, subprocess, sys, threading, time, webbrowser
+import json, os, queue, shutil, subprocess, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +34,7 @@ def open_window(url):
 
 def main():
     import tkinter as tk
+    from tkinter import filedialog
     from app_paths import ensure_std_streams
     ensure_std_streams()  # a windowed exe has no console to print to
     home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QuantLens"
@@ -73,6 +74,29 @@ def main():
 
     server._STATE["session"].tv = tv_button
 
+    asks = queue.Queue()                           # dialogs must run on the window's own thread
+
+    def pick_folder():
+        done, out = threading.Event(), {}
+        asks.put((done, out))
+        done.wait()
+        return {"available": True, "folder": out.get("folder")}
+
+    def serve_dialogs():
+        try:
+            if not asks.empty():
+                done, out = asks.get()
+                try:
+                    root.attributes("-topmost", True)
+                    out["folder"] = filedialog.askdirectory(parent=root, title="QuantLens: choose folder") or None
+                    root.attributes("-topmost", False)
+                finally:
+                    done.set()
+        finally:
+            root.after(200, serve_dialogs)
+
+    server._STATE["session"].pick_folder = pick_folder
+
     def handle(n):
         send_chart(n)
         popup(n)
@@ -90,6 +114,7 @@ def main():
                                          "expiry": "2026-12-29"}))
     open_window(url)
     poll()
+    serve_dialogs()
     root.mainloop()
 
 
