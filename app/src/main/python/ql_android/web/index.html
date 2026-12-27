@@ -123,6 +123,8 @@ details.sig .d{font:12px ui-monospace,monospace;color:var(--mut);white-space:now
     <div><label>Stop after (s)</label><input id="s_tsec" type="number" min="1" max="30" step="1"></div></div>
     <label><input type="checkbox" id="s_wake" style="width:auto"> Wake the screen when an alert arrives (phone stays locked)</label>
     <button id="s_test">SEND TEST NOTIFICATION</button><div id="s_testmsg" style="margin-top:6px;font-size:13px"></div></div>
+  <div class="card"><b>PC chart switching</b><br><small>Paste the code shown in the Windows app. Uses Wi-Fi or the internet (through ntfy.sh), whichever is faster. Leave empty to turn off.</small>
+    <input id="s_pc" placeholder="ql-..." autocapitalize="off"></div>
   <div class="card"><b>Live defaults</b>
     <div class="row"><div><label>Symbol</label><select id="s_sym"><option>NIFTY</option><option>BANKNIFTY</option><option>FINNIFTY</option><option>MIDCPNIFTY</option><option>SENSEX</option></select></div>
     <div><label>Interval (s) <small>0.5 - 60</small></label><input id="s_ivl" type="number" min="0.5" max="60" step="0.5"></div></div>
@@ -258,13 +260,13 @@ $('reflog').onclick=loadLog;
 async function loadSettings(apply){try{const S=await api('settings');
  $('s_notify').checked=S.notify_enabled;$('s_min').value=S.notify_min_match_pct;$('s_sound').checked=S.notify_sound;$('s_vib').checked=S.notify_vibrate;
  $('s_theme').value=S.theme||'auto';themePref=S.theme||'auto';applyTheme();$('s_wake').checked=S.wake_screen;$('s_resume').checked=S.auto_resume_live;$('s_tstream').value=S.tone_stream;$('s_tsec').value=S.tone_max_seconds;toneName=S.tone_name;showTone();
- $('s_sym').value=S.default_symbol;$('s_ivl').value=S.default_interval;$('s_fp').checked=S.fingerprint_alerts;
+ $('s_pc').value=S.pc_link||'';$('s_sym').value=S.default_symbol;$('s_ivl').value=S.default_interval;$('s_fp').checked=S.fingerprint_alerts;
  if(apply!==false){$('sym').value=S.default_symbol;$('ivl').value=S.default_interval}}catch(e){$('s_savemsg').textContent=e.message}
  androidStatus()}
 $('s_theme').onchange=()=>{themePref=$('s_theme').value;applyTheme()};
 $('s_save').onclick=async()=>{try{await api('save_settings',{values:{notify_enabled:$('s_notify').checked,notify_min_match_pct:parseFloat($('s_min').value||0),
  notify_sound:$('s_sound').checked,notify_vibrate:$('s_vib').checked,default_symbol:$('s_sym').value,default_interval:parseFloat($('s_ivl').value),fingerprint_alerts:$('s_fp').checked,
- tone_name:toneName,tone_stream:$('s_tstream').value,tone_max_seconds:parseFloat($('s_tsec').value||10),wake_screen:$('s_wake').checked,theme:$('s_theme').value,auto_resume_live:$('s_resume').checked}});
+ tone_name:toneName,tone_stream:$('s_tstream').value,tone_max_seconds:parseFloat($('s_tsec').value||10),wake_screen:$('s_wake').checked,theme:$('s_theme').value,auto_resume_live:$('s_resume').checked,pc_link:$('s_pc').value}});
  $('s_savemsg').style.color='var(--ok)';$('s_savemsg').textContent='Saved.';themePref=$('s_theme').value;applyTheme();$('sym').value=$('s_sym').value;$('ivl').value=$('s_ivl').value;refresh()}
  catch(e){$('s_savemsg').style.color='var(--bad)';$('s_savemsg').textContent=e.message}};
 $('s_test').onclick=async()=>{try{await $('s_save').onclick();const r=await api('test_notification');$('s_testmsg').style.color=r.queued?'var(--ok)':'var(--warn)';

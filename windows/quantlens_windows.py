@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python"))
-from ql_android import server  # noqa: E402
+from ql_android import phone_link, server  # noqa: E402
 from ql_android.tv import chart_symbols  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
@@ -45,6 +45,13 @@ def main():
 
     root = tk.Tk()
     root.title("QuantLens running")
+    from_phone = queue.Queue()
+    link = phone_link.receive(home, from_phone.put)
+    tk.Label(root, text="Phone code (send to your phone, keep it private):").pack(padx=20, pady=(10, 0))
+    box = tk.Entry(root, width=60, justify="center")
+    box.insert(0, link)
+    box.config(state="readonly")
+    box.pack()
     tk.Label(root, text="Keep this window open (minimise it) to receive signals.", padx=20, pady=10).pack()
     tk.Button(root, text="Open QuantLens", command=lambda: open_window(url)).pack(pady=(0, 10))
 
@@ -150,6 +157,8 @@ def main():
 
     def poll():
         try:
+            while not from_phone.empty():
+                handle(from_phone.get())
             for n in server._STATE["session"].pop_notifications():
                 handle(n)
         finally:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -17,6 +18,8 @@ import zipfile
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+
+from . import phone_link
 
 
 # Delivery / convenience settings only. None of these touch a matching or analysis rule:
@@ -35,6 +38,7 @@ SETTING_DEFAULTS = {
     "wake_screen": True,             # turn the screen on when an alert arrives (phone stays locked)
     "theme": "auto",                 # screen theme: auto (follow phone) / dark (night) / light (white)
     "auto_resume_live": True,        # restart live matching by itself if Android had to restart the app
+    "pc_link": "",                   # code shown by the Windows app; alerts are also sent there ("" = off)
 }
 RESUME_MAX_AGE_S = 8 * 3600
 INTERVAL_MIN, INTERVAL_MAX = 0.5, 60.0                 # same range as the Windows CADENCE box
@@ -615,6 +619,11 @@ class Session:
             if str(v) not in ("auto", "dark", "light"):
                 raise ValueError("Theme must be auto, dark or light.")
             return str(v)
+        if key == "pc_link":
+            link = str(v).strip().lower()
+            if link and not re.fullmatch(r"ql-[0-9a-f]{32}(@(\d{1,3}\.){3}\d{1,3}:\d{2,5})?", link):
+                raise ValueError("PC code must be ql- ..., exactly as shown on the PC.")
+            return link
         if key == "tone_name":
             return "".join(ch for ch in str(v) if ch.isprintable()).strip()[:120]
         if key == "tone_stream":
@@ -685,6 +694,10 @@ class Session:
         with self._notes_lock:
             out = list(self._notes)
             self._notes.clear()
+        link = self._settings.get("pc_link")
+        if link:
+            for note in out:
+                phone_link.send(link, note, self.log)
         return out
 
     def _scan_new_alerts(self, baseline=False):
