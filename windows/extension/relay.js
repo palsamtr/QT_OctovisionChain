@@ -8,6 +8,13 @@ function connect() {
       window.postMessage({ quantlens: s }, location.origin);
     }
   });
-  port.onDisconnect.addListener(() => setTimeout(connect, 1000));
+  const forward = e => {
+    if (e.source === window && e.data && e.data.quantlensReadings) port.postMessage(e.data.quantlensReadings);
+  };
+  window.addEventListener("message", forward);
+  port.onDisconnect.addListener(() => {
+    window.removeEventListener("message", forward);
+    setTimeout(connect, 1000);
+  });
 }
 connect();

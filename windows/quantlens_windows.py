@@ -6,13 +6,33 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python"))
 from ql_android import phone_link, server  # noqa: E402
 from ql_android.tv import chart_symbols  # noqa: E402
+from orders import Orders, PracticeBroker  # noqa: E402
+from trade import Trade  # noqa: E402
+from pin import Pin  # noqa: E402
+from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
+READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
 
 class Bridge(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def do_POST(self):
+        # only the browser add-on may report BUY; web pages cannot fake this Origin
+        origin = self.headers.get("Origin", "")
+        size = int(self.headers.get("Content-Length") or 0)
+        if self.path != "/buy" or not origin.startswith(("chrome-extension://", "moz-extension://")) or size > 4096:
+            return self.send_error(403)
+        try:
+            READINGS.put([{"symbol": str(r["symbol"]), "buy": float(r["buy"]), "price": float(r["price"]),
+                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0),
+                           "last": float(r.get("last") or 0)} for r in json.loads(self.rfile.read(size))])
+        except (ValueError, TypeError, KeyError):
+            return self.send_error(400)
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         body = json.dumps(LATEST).encode()
@@ -152,13 +172,316 @@ def main():
     server._STATE["session"].pick_folder = pick_folder
 
     def handle(n):
-        send_chart(n)
+        if not (trade.t and hold.get()):
+            send_chart(n)
         popup(n)
+
+    orders, windows = Orders(home), {}
+    watching = tk.BooleanVar(value=True)
+    tk.Checkbutton(root, text="Watch for BUY", variable=watching).pack()
+    status = tk.Label(root, text="BUY watcher: waiting for TradingView", padx=20, pady=6)
+    status.pack()
+
+    phone_signals = {}                          # symbol -> day it arrived from the phone
+    seen_file = home / "phone_signals.json"
+    try:
+        phone_signals.update(json.loads(seen_file.read_text()))
+    except (OSError, ValueError):
+        pass
+
+    def listed(symbol):
+        """Is this strike in today's signals (Signals tab on this PC, or alerts sent by the phone)?"""
+        today = time.strftime("%Y-%m-%d")
+        if phone_signals.get(symbol) == today:
+            return True
+        try:
+            rows = server._STATE["session"].signals(date_from=today, date_to=today, limit=500)["rows"]
+        except Exception as exc:
+            print("Signal list not readable:", exc)
+            return False
+        return any((chart_symbols(r) or [None])[0] == symbol for r in rows)
+
+    mode = tk.Label(root, text="Orders: PRACTICE")
+    mode.pack()
+
+    def dhan_setup():
+        w = tk.Toplevel(root)
+        w.title("Dhan")
+        fields = []
+        for label, hide in (("Dhan client ID", ""), ("Access token (new every day)", "*")):
+            tk.Label(w, text=label).pack(padx=20)
+            e = tk.Entry(w, width=40, show=hide)
+            e.pack(padx=20)
+            fields.append(e)
+        live = tk.BooleanVar(value=False)
+        tk.Checkbutton(w, text="Send REAL orders to Dhan", variable=live).pack(pady=6)
+
+        def save():
+            client, token = fields[0].get().strip(), fields[1].get().strip()
+            if live.get() and client and token:
+                orders.broker = DhanBroker(client, token, home)       # kept in memory only
+                threading.Thread(target=orders.broker.master, daemon=True).start()
+                mode.config(text="Orders: REAL, through Dhan", fg="red")
+            else:
+                orders.broker = PracticeBroker()
+                mode.config(text="Orders: PRACTICE", fg="black")
+            for symbol in list(windows):                              # old popups show the old mode
+                close_offer(symbol)
+            w.destroy()
+
+        tk.Button(w, text="Apply", command=save).pack(pady=8)
+
+    tk.Button(root, text="Dhan setup", command=dhan_setup).pack(pady=(0, 8))
+
+    def alarm(text):
+        print(text)
+        alarm_label.config(text=time.strftime("%H:%M ") + text)
+        root.deiconify()
+        root.lift()
+        root.bell()
+
+    trade_label = tk.Label(root, padx=20)
+    trade_label.pack()
+    alarm_label = tk.Label(root, fg="red", wraplength=380)
+    alarm_label.pack()
+    trade = Trade(home, orders, alarm)
+    hold = tk.BooleanVar(value=True)
+    tk.Checkbutton(root, text="Keep chart on the open trade", variable=hold).pack()
+    tk.Button(root, text="EXIT trade now", command=lambda: trade.exit("button")).pack()
+
+    def clear_trade():
+        if trade.t and trade.t["state"] == "MANUAL":
+            trade.clear()
+            alarm_label.config(text="")
+
+    tk.Button(root, text="Clear (after checking Dhan)", command=clear_trade).pack(pady=(0, 8))
+    seen = {"reading": 0, "step": 0}
+
+    def tick_trade(readings=()):
+        try:
+            if readings or time.time() - seen["step"] >= 2:
+                seen["step"] = time.time()
+                trade.step(readings)
+        except Exception as exc:                # network trouble: keep state and try again
+            alarm_label.config(text=f"Cannot check the order: {exc}")
+        stale = trade.t and time.time() - seen["reading"] > 15
+        waiting = trade.t and trade.t["live"] != orders.broker.live
+        trade_label.config(text=trade.text() + ("\nChart not being read: script exits will be missed" if stale else "")
+                           + ("\nApply Dhan setup to manage this REAL trade" if waiting and trade.t["live"] else ""))
+
+    contracts = DhanBroker("", "", home)        # public instrument list, for lot sizes; no login needed
+
+    def fetch_list():
+        try:
+            contracts.master()
+        except Exception as exc:
+            print("Lot sizes not available yet:", exc)
+
+    threading.Thread(target=fetch_list, daemon=True).start()
+    tk.Label(root, text="Trade capital (rupees):").pack()
+    capital = tk.Entry(root, width=14, justify="center")
+    capital.insert(0, f"{orders.cfg['trade_capital']:.0f}")
+    capital.pack()
+
+    def save_capital():
+        try:
+            orders.cfg["trade_capital"] = max(0.0, float(capital.get().replace(",", "")))
+            orders.save()
+            saved.config(text="Save capital (saved)")
+        except ValueError:
+            saved.config(text="Save capital (enter a number)")
+
+    saved = tk.Button(root, text="Save capital", command=save_capital)
+    saved.pack(pady=(0, 8))
+
+    pins = Pin(home)
+
+    def form(title, rows, button, action):
+        w = tk.Toplevel(root)
+        w.title(title)
+        w.attributes("-topmost", True)
+        fields = {}
+        for key, label, value in rows:
+            tk.Label(w, text=label).pack(padx=30)
+            e = tk.Entry(w, justify="center", width=36, show="*" if "pin" in key or key == "old" else "")
+            e.insert(0, value)
+            e.pack(padx=30)
+            fields[key] = e
+        msg = tk.Label(w, wraplength=320)
+        msg.pack(pady=4)
+
+        def go():
+            try:
+                msg.config(text=action({k: e.get().strip() for k, e in fields.items()}))
+            except Exception as exc:
+                msg.config(text=str(exc))
+            for k, e in fields.items():
+                if "pin" in k or k == "old":
+                    e.delete(0, "end")          # the PIN is asked again every time
+
+        tk.Button(w, text=button, command=go, width=20).pack(pady=(0, 10))
+
+    def manual_buy(v, source):
+        """A test or manual BUY. Same limits and log as a script BUY; the PIN is already checked."""
+        pair = chart_symbols(v)
+        price, sl, lots = float(v["price"]), float(v["sl"]), int(v["lots"])
+        if not pair or not 0 < sl < price or lots < 1:
+            raise ValueError("Check strike, expiry, price, stop loss and lots.")
+        symbol = pair[0]
+        qty = lots * contracts.contract(symbol)[2]
+        orders.open[symbol] = {"symbol": symbol, "price": price, "sl": sl, "buy": -time.time()}
+        try:
+            result = orders.place(symbol, qty, price)
+        finally:
+            orders.open.pop(symbol, None)
+        alarm(f"{source} BUY {symbol} x {qty}: {result}")
+        return result
+
+    def phone_buy(note):
+        try:
+            manual_buy(pins.open_phone_order(note["order"], note.get("mac")), "Phone")
+        except Exception as exc:
+            alarm(f"Phone BUY refused: {exc}")
+            with open(home / "refused_orders.log", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} phone: {exc}\n")
+
+    def test_buy():
+        def go(v):
+            pins.check(v["pin"])
+            return manual_buy(v, "PC")
+
+        form("Test BUY", [("instrument", "Instrument", "NIFTY"), ("strike", "Strike", ""), ("side", "CE or PE", "CE"),
+                          ("expiry", "Expiry YYYY-MM-DD", ""), ("price", "Limit price", ""), ("sl", "Stop loss", ""),
+                          ("lots", "Lots", "1"), ("pin", "4-digit PIN", "")], "Execute BUY", go)
+
+    def set_pin():
+        def go(v):
+            if v["pin"] != v["pin2"]:
+                raise ValueError("The two new PINs differ.")
+            pins.set(v["pin"], v.get("old", ""))
+            return "PIN saved."
+
+        rows = [("old", "Current PIN", "")] if pins.is_set() else []
+        form("Set PIN", rows + [("pin", "New 4-digit PIN", ""), ("pin2", "Repeat it", "")], "Save", go)
+
+    tk.Button(root, text="Test BUY", command=test_buy).pack()
+    tk.Button(root, text="Set PIN", command=set_pin).pack()
+    tk.Label(root, text="Order key (type into the phone, keep private):").pack()
+    key_box = tk.Entry(root, width=36, justify="center")
+    key_box.insert(0, pins.order_key)
+    key_box.config(state="readonly")
+    key_box.pack(pady=(0, 8))
+
+    def close_offer(symbol):
+        if symbol in windows:
+            windows.pop(symbol).destroy()
+
+    def offer(r):
+        symbol = r["symbol"]
+        close_offer(symbol)
+        w = windows[symbol] = tk.Toplevel(root)
+        w.title("QuantLens BUY")
+        w.attributes("-topmost", True)
+        tk.Label(w, text=f"BUY {symbol}\nStop loss {r['sl']:g} (not placed)", font=("Segoe UI", 14, "bold"),
+                 padx=15, pady=10).pack()
+        fields = []
+        for label, value in (("Quantity (units, not lots)", ""), ("Limit price", f"{r['price']:g}")):
+            tk.Label(w, text=label).pack()
+            e = tk.Entry(w, justify="center")
+            e.insert(0, value)
+            e.pack()
+            fields.append(e)
+        msg = tk.Label(w, text=orders.broker.name, wraplength=320)
+        msg.pack(pady=6)
+        size = tk.Label(w, wraplength=320)
+        size.pack()
+        try:
+            lot = contracts.contract(symbol)[2]
+        except Exception as exc:
+            lot = 0
+            size.config(text=f"Lot size not found, enter quantity yourself: {exc}")
+
+        def describe(event=None):
+            try:
+                qty, price = int(fields[0].get()), float(fields[1].get())
+            except ValueError:
+                return size.config(text="Enter quantity and price.")
+            size.config(text=f"{qty // lot} lots x {lot} = {qty}\nCost {qty * price:,.0f}\n"
+                             f"Loss at stop {qty * max(price - r['sl'], 0):,.0f} + slippage and charges")
+
+        def calculate(event=None):
+            if not lot:
+                return
+            try:
+                price = float(fields[1].get())
+            except ValueError:
+                return
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price, lot)
+            fields[0].delete(0, "end")
+            fields[0].insert(0, str(qty))
+            if lots:
+                describe()
+            else:
+                size.config(text="Set a trade capital." if not orders.cfg["trade_capital"]
+                            else f"Capital is too small for one lot ({lot * price:,.0f}).")
+
+        fields[1].bind("<KeyRelease>", calculate)
+        if lot:
+            fields[0].bind("<KeyRelease>", describe)
+        calculate()
+
+        tk.Label(w, text="4-digit PIN").pack()
+        pin_entry = tk.Entry(w, show="*", justify="center", width=8)
+        pin_entry.pack()
+
+        def buy():
+            try:
+                code = pin_entry.get()
+                pin_entry.delete(0, "end")
+                pins.check(code)
+                msg.config(text=orders.place(symbol, fields[0].get(), fields[1].get()))
+                button.config(state="disabled")
+            except Exception as exc:
+                msg.config(text=str(exc))
+
+        button = tk.Button(w, text="Buy", command=buy, width=20)
+        button.pack()
+        tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
+        if not play_tone():
+            w.bell()
+
+    def watch():
+        while not READINGS.empty():
+            readings = READINGS.get()
+            if readings:
+                seen["reading"] = time.time()
+            tick_trade(readings)
+            status.config(text="BUY watcher: reading " + ", ".join(r["symbol"].split(":")[-1] for r in readings)
+                          if readings else "BUY watcher: cannot read the BUY values")
+            for event, data in orders.feed(readings, listed):
+                if event == "cancel":
+                    close_offer(data)
+                elif event == "conflict":
+                    status.config(text="BUY on both panes: no order offered")
+                    root.bell()
+                elif watching.get():
+                    offer(data)
 
     def poll():
         try:
+            watch()
+            tick_trade()
             while not from_phone.empty():
-                handle(from_phone.get())
+                note = from_phone.get()
+                if "order" in note:
+                    phone_buy(note)
+                    continue
+                pair = chart_symbols(note)
+                # a PC-button tap on an older signal must not count as one of today's
+                if pair and note.get("date", time.strftime("%Y-%m-%d")) == time.strftime("%Y-%m-%d"):
+                    phone_signals[pair[0]] = time.strftime("%Y-%m-%d")
+                    seen_file.write_text(json.dumps(phone_signals))
+                handle(note)
             for n in server._STATE["session"].pop_notifications():
                 handle(n)
         finally:

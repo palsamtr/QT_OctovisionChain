@@ -38,6 +38,7 @@ SETTING_DEFAULTS = {
     "wake_screen": True,             # turn the screen on when an alert arrives (phone stays locked)
     "theme": "auto",                 # screen theme: auto (follow phone) / dark (night) / light (white)
     "auto_resume_live": True,        # restart live matching by itself if Android had to restart the app
+    "order_key": "",                 # shown by the Windows app; signs phone BUY orders together with the PIN
     "pc_link": "",                   # code shown by the Windows app; alerts are also sent there ("" = off)
 }
 RESUME_MAX_AGE_S = 8 * 3600
@@ -619,6 +620,11 @@ class Session:
             if str(v) not in ("auto", "dark", "light"):
                 raise ValueError("Theme must be auto, dark or light.")
             return str(v)
+        if key == "order_key":
+            value = str(v).strip().lower()
+            if value and not re.fullmatch(r"[0-9a-f]{32}", value):
+                raise ValueError("The order key is 32 characters, as shown on the PC.")
+            return value
         if key == "pc_link":
             link = str(v).strip().lower()
             if link and not re.fullmatch(r"ql-[0-9a-f]{32}(@(\d{1,3}\.){3}\d{1,3}:\d{2,5})?", link):
@@ -693,6 +699,28 @@ class Session:
         if not chart_symbols(note):
             return {"sent": False, "reason": "This signal has no strike, side or expiry."}
         phone_link.send(link, note, self.log)
+        return {"sent": True}
+
+    def send_buy(self, instrument=None, strike=None, side=None, expiry=None, price=None, sl=None, lots=None, pin=None):
+        """Phone BUY button: a PIN-signed order for the PC, which places and logs it."""
+        import secrets
+        from .tv import chart_symbols
+        link, order_key = self._settings.get("pc_link"), self._settings.get("order_key")
+        if not link or not order_key:
+            return {"sent": False, "reason": "Enter the PC code and order key in Settings first."}
+        note = {"instrument": instrument, "strike": strike, "side": str(side or "").upper(), "expiry": expiry}
+        try:
+            price, sl, lots = float(price), float(sl), int(lots)
+        except (TypeError, ValueError):
+            return {"sent": False, "reason": "Enter limit price, stop loss and lots."}
+        if not chart_symbols(note) or not 0 < sl < price or lots < 1:
+            return {"sent": False, "reason": "Check the strike and expiry; stop loss must be below the price."}
+        if not re.fullmatch(r"\d{4}", str(pin or "")):
+            return {"sent": False, "reason": "Enter your 4-digit PIN."}
+        order = json.dumps(dict(note, price=price, sl=sl, lots=lots, ts=time.time(), nonce=secrets.token_hex(8)))
+        mac = phone_link.sign(phone_link.pin_key(str(pin), order_key), order)
+        phone_link.send(link, {"order": order, "mac": mac}, self.log)
+        self.log("INFO", f"BUY sent to PC: {instrument} {strike} {side} at {price:g}, {lots} lot(s)")
         return {"sent": True}
 
     def pick_folder(self):

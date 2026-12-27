@@ -1,0 +1,115 @@
+"""BUY watching and order rules. Adds to QuantLens; changes no engine rule or calculation."""
+import csv, datetime, json
+from pathlib import Path
+
+ARM, CANCEL = 3, 3          # readings in a row without BUY before arming / cancelling
+
+
+class PracticeBroker:
+    """Records what would be sent. Replace with a real broker adapter once the broker is chosen."""
+    name = "PRACTICE (no real order)"
+    live = False
+
+    def __init__(self):
+        self.book = {}                          # id -> (status, filled, price)
+
+    def prepare(self, symbol, qty, price):
+        self.qty, self.price = qty, price
+        return None
+
+    def send(self, order, sl):
+        return "Recorded only. Nothing was sent to a broker.", f"P{len(self.book)}"
+
+    def status(self, oid):                      # practice buys fill at once
+        return self.book.get(oid, ("TRADED", self.qty, self.price))
+
+    def cancel(self, oid):
+        self.book[oid] = ("CANCELLED", 0, 0)
+
+    def stop(self, order, qty, sl):
+        self.book["S"] = ("PENDING", 0, 0)
+        return "S"
+
+    def exit(self, oid, order, qty, price):
+        self.book[oid] = ("TRADED", qty, round(price / 0.97, 2))
+
+
+class Orders:
+    def __init__(self, home, broker=None):
+        self.home = Path(home)
+        self.broker = broker or PracticeBroker()
+        self.zeros, self.used, self.open = {}, set(), {}
+        self.guard = lambda price, offer: None
+        self.on_sent = lambda *a: None
+        self.cfg = {"quantity": 0, "max_orders_per_day": 3, "max_price_gap_pct": 3,
+                    "max_daily_loss": 3000, "square_off": "15:10",
+                    "trade_capital": 0}
+        try:
+            self.cfg.update(json.loads((self.home / "orders.json").read_text()))
+        except (OSError, ValueError):
+            pass
+
+    def feed(self, readings, listed=lambda symbol: False):
+        """readings: [{symbol, buy, price, sl}]. Returns [(event, data)]: offer / cancel / conflict."""
+        out, now = [], {r["symbol"]: r for r in readings}
+        self.zeros = {s: n for s, n in self.zeros.items() if s in now}   # chart moved: start again
+        fresh = []
+        for s, r in now.items():
+            n = self.zeros.get(s, 0)
+            if r["buy"] == 0:
+                self.zeros[s] = n + 1
+                if s in self.open and n + 1 >= CANCEL:
+                    del self.open[s]
+                    out.append(("cancel", s))
+            else:
+                # a BUY already showing counts only if that strike is in today's signal list
+                if (n >= ARM or listed(s)) and (s, r["buy"]) not in self.used and not self._ordered(s, r["buy"]):
+                    fresh.append(r)
+                self.zeros[s] = 0
+        if fresh and sum(r["buy"] > 0 for r in now.values()) > 1:
+            self.used.update((r["symbol"], r["buy"]) for r in fresh)
+            return out + [("conflict", None)]
+        for r in fresh:
+            self.used.add((r["symbol"], r["buy"]))
+            self.open[r["symbol"]] = r
+            out.append(("offer", r))
+        return out
+
+    def save(self):
+        (self.home / "orders.json").write_text(json.dumps(self.cfg))
+
+    def _today(self):
+        try:
+            with open(self.home / "orders_log.csv", newline="") as f:
+                return [row for row in csv.reader(f) if row and row[0].startswith(str(datetime.date.today()))]
+        except OSError:
+            return []
+
+    def _ordered(self, symbol, buy):
+        """True if this same entry already has an order, even after a restart."""
+        return any(row[2] == symbol and row[-1] == str(buy) for row in self._today())
+
+    def place(self, symbol, qty, price):
+        """One order per offer. Raises ValueError with the reason if it must not be sent."""
+        offer = self.open.get(symbol)
+        if not offer:
+            raise ValueError("This BUY is no longer active.")
+        qty, price = int(qty), float(price)
+        if qty <= 0 or not 0 < price < 1e7:
+            raise ValueError("Enter a quantity and a limit price.")
+        if len(self._today()) >= self.cfg["max_orders_per_day"]:
+            raise ValueError("Daily order limit reached.")
+        if self.cfg["trade_capital"] and qty * price > self.cfg["trade_capital"] + 0.01:
+            raise ValueError(f"Cost {qty * price:,.0f} is more than your trade capital.")
+        if self.guard(price, offer):
+            raise ValueError(self.guard(price, offer))
+        order = self.broker.prepare(symbol, qty, price)     # may refuse; the offer stays open
+        del self.open[symbol]                   # before sending, so a double tap cannot repeat it
+        result, order_id = self.broker.send(order, offer["sl"])
+        self.on_sent(offer, qty, order_id, result, order)
+        with open(self.home / "orders_log.csv", "a", newline="") as f:
+            csv.writer(f).writerow([datetime.datetime.now().isoformat(timespec="seconds"),
+                                    self.broker.name, symbol, qty, price, offer["sl"], result, offer["buy"]])
+        self.cfg["quantity"] = qty
+        self.save()
+        return result

@@ -1,6 +1,6 @@
 """Phone -> PC link. Each alert goes two ways at once: straight to the PC (same Wi-Fi) and through a secret
 ntfy.sh topic (any network). The PC acts on whichever arrives first. The code is the only key."""
-import json, secrets, socket, threading, time
+import hashlib, hmac, json, secrets, socket, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -8,8 +8,16 @@ import requests
 
 SERVER = "https://ntfy.sh"
 PORT = 8766
-LIMITS = {"title": 150, "body": 300, "detail": 1000, "instrument": 30, "side": 4, "strike": 20, "expiry": 20, "date": 20}
+LIMITS = {"title": 150, "body": 300, "detail": 1000, "instrument": 30, "side": 4, "strike": 20, "expiry": 20, "date": 20, "order": 400, "mac": 64}
 MAX_AGE_S = 120                     # an older signal must not move the chart
+
+
+def pin_key(pin, order_key):
+    return hashlib.pbkdf2_hmac("sha256", pin.encode(), order_key.encode(), 200000).hex()
+
+
+def sign(key, text):
+    return hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 def send(link, note, log):
