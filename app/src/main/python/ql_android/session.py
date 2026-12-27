@@ -682,6 +682,19 @@ class Session:
         pair = chart_symbols({"instrument": instrument, "strike": strike, "side": side, "expiry": expiry})
         return {"symbol": pair[0] if pair else None}
 
+    def send_pc(self, instrument=None, strike=None, side=None, expiry=None, date=None):
+        """PC button on the phone: switch the PC chart to this signal."""
+        from .tv import chart_symbols
+        note = {"instrument": instrument, "strike": strike, "side": side, "expiry": expiry,
+                "date": date or "", "title": f"Sent from phone: {instrument} {strike} {side}"}
+        link = self._settings.get("pc_link")
+        if not link:
+            return {"sent": False, "reason": "Enter the PC code first: Settings, PC chart switching."}
+        if not chart_symbols(note):
+            return {"sent": False, "reason": "This signal has no strike, side or expiry."}
+        phone_link.send(link, note, self.log)
+        return {"sent": True}
+
     def pick_folder(self):
         """Folder dialog on the PC (the Windows app replaces this). The phone uses Android's own picker."""
         return {"available": False, "folder": None}
