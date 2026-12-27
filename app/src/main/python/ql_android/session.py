@@ -701,7 +701,7 @@ class Session:
         phone_link.send(link, note, self.log)
         return {"sent": True}
 
-    def send_buy(self, instrument=None, strike=None, side=None, expiry=None, price=None, sl=None, lots=None, pin=None):
+    def send_buy(self, instrument=None, strike=None, side=None, expiry=None, price=None, sl=None, lots=None, pin=None, market=False):
         """Phone BUY button: a PIN-signed order for the PC, which places and logs it."""
         import secrets
         from .tv import chart_symbols
@@ -717,7 +717,7 @@ class Session:
             return {"sent": False, "reason": "Check the strike and expiry; stop loss must be below the price."}
         if not re.fullmatch(r"\d{4}", str(pin or "")):
             return {"sent": False, "reason": "Enter your 4-digit PIN."}
-        order = json.dumps(dict(note, price=price, sl=sl, lots=lots, ts=time.time(), nonce=secrets.token_hex(8)))
+        order = json.dumps(dict(note, market=bool(market), price=price, sl=sl, lots=lots, ts=time.time(), nonce=secrets.token_hex(8)))
         mac = phone_link.sign(phone_link.pin_key(str(pin), order_key), order)
         phone_link.send(link, {"order": order, "mac": mac}, self.log)
         self.log("INFO", f"BUY sent to PC: {instrument} {strike} {side} at {price:g}, {lots} lot(s)")

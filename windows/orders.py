@@ -13,7 +13,7 @@ class PracticeBroker:
     def __init__(self):
         self.book = {}                          # id -> (status, filled, price)
 
-    def prepare(self, symbol, qty, price):
+    def prepare(self, symbol, qty, price, market=False):
         self.qty, self.price = qty, price
         return None
 
@@ -89,7 +89,7 @@ class Orders:
         """True if this same entry already has an order, even after a restart."""
         return any(row[2] == symbol and row[-1] == str(buy) for row in self._today())
 
-    def place(self, symbol, qty, price):
+    def place(self, symbol, qty, price, market=False):
         """One order per offer. Raises ValueError with the reason if it must not be sent."""
         offer = self.open.get(symbol)
         if not offer:
@@ -103,13 +103,13 @@ class Orders:
             raise ValueError(f"Cost {qty * price:,.0f} is more than your trade capital.")
         if self.guard(price, offer):
             raise ValueError(self.guard(price, offer))
-        order = self.broker.prepare(symbol, qty, price)     # may refuse; the offer stays open
+        order = self.broker.prepare(symbol, qty, price, market)     # may refuse; the offer stays open
         del self.open[symbol]                   # before sending, so a double tap cannot repeat it
         result, order_id = self.broker.send(order, offer["sl"])
         self.on_sent(offer, qty, order_id, result, order)
         with open(self.home / "orders_log.csv", "a", newline="") as f:
             csv.writer(f).writerow([datetime.datetime.now().isoformat(timespec="seconds"),
-                                    self.broker.name, symbol, qty, price, offer["sl"], result, offer["buy"]])
+                                    self.broker.name, symbol, qty, f"MARKET~{price}" if market else price, offer["sl"], result, offer["buy"]])
         self.cfg["quantity"] = qty
         self.save()
         return result

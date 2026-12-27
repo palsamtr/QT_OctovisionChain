@@ -29,7 +29,7 @@ API = {
     "learning": ("learning_summary", []), "expiries": ("expiries", ["symbol"]),
     "alerts": ("alerts", ["limit"]),
     "tv": ("tv", ["instrument", "strike", "side", "expiry"]),
-    "send_buy": ("send_buy", ["instrument", "strike", "side", "expiry", "price", "sl", "lots", "pin"]),
+    "send_buy": ("send_buy", ["instrument", "strike", "side", "expiry", "price", "sl", "lots", "pin", "market"]),
     "send_pc": ("send_pc", ["instrument", "strike", "side", "expiry", "date"]),
     "signals": ("signals", ["date_from", "date_to", "side", "alert_type", "q", "limit", "offset"]),
     "export_signals": ("export_signals", ["fmt", "date_from", "date_to", "side", "alert_type", "q"]), "eod": ("eod", ["trading_date", "scope"]),

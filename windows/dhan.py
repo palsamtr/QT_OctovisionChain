@@ -55,15 +55,15 @@ class DhanBroker:
             raise ValueError(f"{len(found)} Dhan contracts match {symbol}. Nothing was sent.")
         return exch, found[0], int(float(found[0]["LOT_SIZE"]))
 
-    def prepare(self, symbol, qty, price):
+    def prepare(self, symbol, qty, price, market=False):
         """Everything that can fail safely, before anything is sent."""
         exch, row, lot = self.contract(symbol)
         if qty % lot:
             raise ValueError(f"Quantity must be a multiple of the lot size, {lot}.")
         return {"dhanClientId": self.client_id, "correlationId": "ql" + secrets.token_hex(8),
                 "transactionType": "BUY", "exchangeSegment": exch + "_FNO", "productType": "INTRADAY",
-                "orderType": "LIMIT", "validity": "DAY", "securityId": str(row["SECURITY_ID"]),
-                "quantity": qty, "price": round(round(price * 20) / 20, 2)}
+                "orderType": "MARKET" if market else "LIMIT", "validity": "DAY", "securityId": str(row["SECURITY_ID"]),
+                "quantity": qty, "price": 0 if market else tick(price)}
 
     def send(self, order, sl):
         """Returns (message, order id). id None = refused, "?" = unknown."""

@@ -307,12 +307,15 @@ def main():
             e.insert(0, value)
             e.pack(padx=30)
             fields[key] = e
+        market = tk.BooleanVar(value=False)
+        if any(row[0] == "price" for row in rows):
+            tk.Checkbutton(w, text="Market order (price is then only approximate)", variable=market).pack()
         msg = tk.Label(w, wraplength=320)
         msg.pack(pady=4)
 
         def go():
             try:
-                msg.config(text=action({k: e.get().strip() for k, e in fields.items()}))
+                msg.config(text=action(dict({k: e.get().strip() for k, e in fields.items()}, market=market.get())))
             except Exception as exc:
                 msg.config(text=str(exc))
             for k, e in fields.items():
@@ -331,7 +334,7 @@ def main():
         qty = lots * contracts.contract(symbol)[2]
         orders.open[symbol] = {"symbol": symbol, "price": price, "sl": sl, "buy": -time.time()}
         try:
-            result = orders.place(symbol, qty, price)
+            result = orders.place(symbol, qty, price, bool(v.get("market")))
         finally:
             orders.open.pop(symbol, None)
         alarm(f"{source} BUY {symbol} x {qty}: {result}")
@@ -391,6 +394,17 @@ def main():
             e.insert(0, value)
             e.pack()
             fields.append(e)
+        market = tk.BooleanVar(value=False)
+
+        def toggle():
+            if market.get():                    # size and check against the newest chart price
+                last, when = trade.last.get(symbol, (0, 0))
+                if time.time() - when <= 10:
+                    fields[1].delete(0, "end")
+                    fields[1].insert(0, f"{last:g}")
+                    calculate()
+
+        tk.Checkbutton(w, text="Market order", variable=market, command=toggle).pack()
         msg = tk.Label(w, text=orders.broker.name, wraplength=320)
         msg.pack(pady=6)
         size = tk.Label(w, wraplength=320)
@@ -439,7 +453,7 @@ def main():
                 code = pin_entry.get()
                 pin_entry.delete(0, "end")
                 pins.check(code)
-                msg.config(text=orders.place(symbol, fields[0].get(), fields[1].get()))
+                msg.config(text=orders.place(symbol, fields[0].get(), fields[1].get(), market.get()))
                 button.config(state="disabled")
             except Exception as exc:
                 msg.config(text=str(exc))

@@ -350,10 +350,10 @@ const pcBtn=d=>window.QLAndroid?` <button class="sec mini" onclick="event.preven
 function buyForm(d){const w=document.createElement('div');
  w.style.cssText='position:fixed;inset:0;z-index:999;background:rgba(0,0,0,.75);overflow:auto;padding:24px';
  const f=[['instrument','Instrument'],['strike','Strike'],['side','CE or PE'],['expiry','Expiry YYYY-MM-DD'],['price','Limit price'],['sl','Stop loss'],['lots','Lots'],['pin','4-digit PIN']];
- w.innerHTML='<div class="card"><b>BUY through PC</b>'+f.map(([k,t])=>`<input data-k="${k}" placeholder="${t}" autocomplete="off"${k==='pin'?' type="password" inputmode="numeric" maxlength="4"':''}>`).join('')+'<button class="x">Execute</button> <button class="sec c">Cancel</button></div>';
- w.querySelectorAll('input').forEach(i=>i.value=d[i.dataset.k]??(i.dataset.k==='lots'?1:''));
+ w.innerHTML='<div class="card"><b>BUY through PC</b>'+f.map(([k,t])=>`<input data-k="${k}" placeholder="${t}" autocomplete="off"${k==='pin'?' type="password" inputmode="numeric" maxlength="4"':''}>`).join('')+'<label><input type="checkbox" class="m" style="width:auto"> Market order (the price above is then only the approximate price)</label><br><button class="x">Execute</button> <button class="sec c">Cancel</button></div>';
+ w.querySelectorAll('input[data-k]').forEach(i=>i.value=d[i.dataset.k]??(i.dataset.k==='lots'?1:''));
  w.querySelector('.c').onclick=()=>w.remove();
- w.querySelector('.x').onclick=async e=>{e.target.disabled=true;const v={};w.querySelectorAll('input').forEach(i=>v[i.dataset.k]=i.value.trim());
+ w.querySelector('.x').onclick=async e=>{e.target.disabled=true;const v={};w.querySelectorAll('input[data-k]').forEach(i=>v[i.dataset.k]=i.value.trim());v.market=w.querySelector('.m').checked;
   try{const r=await api('send_buy',v);if(r.sent){w.remove();alert('Sent. Check the PC for the result.')}else{alert(r.reason);e.target.disabled=false}}catch(x){alert(x.message);e.target.disabled=false}};
  document.body.appendChild(w)}
 async function pc(b){try{const r=await api('send_pc',JSON.parse(b.dataset.pc));
