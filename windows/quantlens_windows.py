@@ -225,6 +225,7 @@ def main():
             else:
                 orders.broker = PracticeBroker()
                 mode.config(text="Orders: PRACTICE", fg="black")
+            auto_off("order mode changed")                            # never carry Auto into another mode
             for symbol in list(windows):                              # old popups show the old mode
                 close_offer(symbol)
             w.destroy()
@@ -283,15 +284,21 @@ def main():
     capital.insert(0, f"{orders.cfg['trade_capital']:.0f}")
     capital.pack()
 
+    tk.Label(root, text="Max loss per trade (0 = no limit):").pack()
+    max_loss = tk.Entry(root, width=14, justify="center")
+    max_loss.insert(0, f"{orders.cfg['max_loss_per_trade']:.0f}")
+    max_loss.pack()
+
     def save_capital():
         try:
-            orders.cfg["trade_capital"] = max(0.0, float(capital.get().replace(",", "")))
+            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss)]
+            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"] = money
             orders.save()
-            saved.config(text="Save capital (saved)")
+            saved.config(text="Save (saved)")
         except ValueError:
-            saved.config(text="Save capital (enter a number)")
+            saved.config(text="Save (enter numbers only)")
 
-    saved = tk.Button(root, text="Save capital", command=save_capital)
+    saved = tk.Button(root, text="Save", command=save_capital)
     saved.pack(pady=(0, 8))
 
     pins = Pin(home)
@@ -375,6 +382,59 @@ def main():
     key_box.config(state="readonly")
     key_box.pack(pady=(0, 8))
 
+    auto = {"on": False}                            # never saved: off after every restart
+    auto_button = tk.Button(root, text="AUTO: OFF", width=20)
+    auto_button.pack(pady=4)
+
+    def auto_off(why=""):
+        if auto["on"]:
+            auto["on"] = False
+            auto_button.config(text="AUTO: OFF", fg="black")
+            alarm("Auto switched off: " + why)
+
+    def auto_toggle():
+        if auto["on"]:
+            return auto_off("button")
+
+        def go(v):
+            pins.check(v["pin"])
+            if not orders.cfg["trade_capital"]:
+                raise ValueError("Save a trade capital first.")
+            auto["on"] = True
+            auto_button.config(text=f"AUTO: ON ({'REAL' if orders.broker.live else 'practice'})", fg="red")
+            return "Auto is on. You can close this window."
+
+        form("Switch Auto on", [("pin", "4-digit PIN", "")], "Switch on", go)
+
+    auto_button.config(command=auto_toggle)
+
+    def auto_buy(r):
+        """A script BUY in Auto: limit order at the script's entry, sized by capital and max loss."""
+        symbol, price = r["symbol"], r["price"]
+        try:
+            last, when = trade.last.get(symbol, (0, 0))
+            if time.time() - when <= 10 and last <= r["sl"]:
+                raise ValueError("Price is already at or below the stop loss.")
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price, contracts.contract(symbol)[2],
+                                     orders.cfg["max_loss_per_trade"], r["sl"])
+            if not lots:
+                raise ValueError("One lot is above your capital or max loss per trade.")
+            alarm(f"AUTO BUY {symbol} x {qty} at {price:g}: {orders.place(symbol, qty, price)}")
+        except Exception as exc:
+            alarm(f"AUTO skipped {symbol}: {exc}")
+
+    def auto_check():
+        if not auto["on"]:
+            return
+        if trade.t and trade.t["state"] == "MANUAL":
+            auto_off("an order needs checking in Dhan")
+        elif len(orders._today()) >= orders.cfg["max_orders_per_day"] and not trade.t:
+            auto_off("daily order limit reached")
+        elif trade.today_pnl() <= -orders.cfg["max_daily_loss"]:
+            auto_off("daily loss limit reached")
+        elif orders.broker.live and time.strftime("%H:%M") >= orders.cfg["square_off"]:
+            auto_off("square-off time")
+
     def close_offer(symbol):
         if symbol in windows:
             windows.pop(symbol).destroy()
@@ -430,14 +490,15 @@ def main():
                 price = float(fields[1].get())
             except ValueError:
                 return
-            lots, qty = max_quantity(orders.cfg["trade_capital"], price, lot)
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price, lot,
+                                     orders.cfg["max_loss_per_trade"], r["sl"])
             fields[0].delete(0, "end")
             fields[0].insert(0, str(qty))
             if lots:
                 describe()
             else:
                 size.config(text="Set a trade capital." if not orders.cfg["trade_capital"]
-                            else f"Capital is too small for one lot ({lot * price:,.0f}).")
+                            else f"One lot is above your capital or your max loss per trade.")
 
         fields[1].bind("<KeyRelease>", calculate)
         if lot:
@@ -479,12 +540,14 @@ def main():
                     status.config(text="BUY on both panes: no order offered")
                     root.bell()
                 elif watching.get():
-                    offer(data)
+                    auto_check()
+                    auto_buy(data) if auto["on"] else offer(data)
 
     def poll():
         try:
             watch()
             tick_trade()
+            auto_check()
             while not from_phone.empty():
                 note = from_phone.get()
                 if "order" in note:

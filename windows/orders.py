@@ -43,7 +43,7 @@ class Orders:
         self.on_sent = lambda *a: None
         self.cfg = {"quantity": 0, "max_orders_per_day": 3, "max_price_gap_pct": 3,
                     "max_daily_loss": 3000, "square_off": "15:10",
-                    "trade_capital": 0}
+                    "trade_capital": 0, "max_loss_per_trade": 0}
         try:
             self.cfg.update(json.loads((self.home / "orders.json").read_text()))
         except (OSError, ValueError):
@@ -101,6 +101,9 @@ class Orders:
             raise ValueError("Daily order limit reached.")
         if self.cfg["trade_capital"] and qty * price > self.cfg["trade_capital"] + 0.01:
             raise ValueError(f"Cost {qty * price:,.0f} is more than your trade capital.")
+        limit = self.cfg["max_loss_per_trade"]
+        if limit and qty * (price - offer["sl"]) > limit + 0.01:
+            raise ValueError(f"Loss at stop would be above your {limit:,.0f} per-trade limit.")
         if self.guard(price, offer):
             raise ValueError(self.guard(price, offer))
         order = self.broker.prepare(symbol, qty, price, market)     # may refuse; the offer stays open

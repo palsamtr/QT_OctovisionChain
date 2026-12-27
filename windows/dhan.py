@@ -9,9 +9,11 @@ MASTER = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"
 _download = threading.Lock()
 
 
-def max_quantity(capital, price, lot):
+def max_quantity(capital, price, lot, max_loss=0, sl=0):
     """Largest whole-lot quantity the capital can buy. Returns (lots, quantity)."""
     lots = int((capital + 1e-6) // (price * lot)) if price > 0 and lot > 0 else 0
+    if max_loss and price > sl > 0:             # max_loss 0 = no limit, capital only
+        lots = min(lots, int((max_loss + 1e-6) // ((price - sl) * lot)))
     return lots, lots * lot
 
 
