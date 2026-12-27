@@ -11,12 +11,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install pyinstaller==6.11.1 requests==2.32.3
+      - run: pip install pyinstaller==6.11.1 requests==2.32.3 PyQt6 PyQt6-WebEngine
       - run: >
           pyinstaller --onefile --windowed --name QuantLens
           --paths app/src/main/python --collect-submodules ql_android
           --add-data "$PWD/app/src/main/python/ql_android/web;ql_android/web"
           --add-data "$PWD/app/src/main/python/config;config"
+          --add-data "$PWD/windows/extension;extension"
+          --paths windows --hidden-import live_desk
           windows/quantlens_windows.py
       - run: Copy-Item -Recurse windows/extension dist/extension
       - uses: actions/upload-artifact@v4
