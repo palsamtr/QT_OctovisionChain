@@ -1,0 +1,617 @@
+"""QuantLens for Windows: same engine and screens as the phone app, plus popup and TradingView switching."""
+import ctypes, json, os, queue, shutil, subprocess, sys, threading, time, webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python"))
+from ql_android import phone_link, server  # noqa: E402
+from ql_android.tv import chart_symbols  # noqa: E402
+from orders import Orders, PracticeBroker  # noqa: E402
+from trade import Trade  # noqa: E402
+from pin import Pin  # noqa: E402
+import health  # noqa: E402
+from dhan import DhanBroker, max_quantity  # noqa: E402
+
+LATEST = {}  # newest chart request, read by the browser add-on
+STATUS = {}  # what the Live Desk status bar shows
+READINGS = queue.Queue()  # BUY values sent back by the browser add-on
+
+
+class Bridge(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        # only the browser add-on may report BUY; web pages cannot fake this Origin
+        origin = self.headers.get("Origin", "")
+        size = int(self.headers.get("Content-Length") or 0)
+        if self.path != "/buy" or not origin.startswith(("chrome-extension://", "moz-extension://")) or size > 4096:
+            return self.send_error(403)
+        try:
+            READINGS.put([{"symbol": str(r["symbol"]), "buy": float(r["buy"]), "price": float(r["price"]),
+                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0),
+                           "last": float(r.get("last") or 0)} for r in json.loads(self.rfile.read(size))])
+        except (ValueError, TypeError, KeyError):
+            return self.send_error(400)
+        self.send_response(204)
+        self.end_headers()
+
+    def do_GET(self):
+        body = json.dumps(STATUS if self.path == "/status" else LATEST).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def open_window(url):
+    """Own app window (no tabs or address bar) using Edge or Chrome; otherwise the default browser."""
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+            if base and os.path.exists(os.path.join(base, rel)):
+                return subprocess.Popen([os.path.join(base, rel), "--app=" + url])
+    if not shutil.which("msedge"):
+        webbrowser.open(url)
+
+
+def main():
+    import tkinter as tk
+    from tkinter import filedialog
+    from app_paths import ensure_std_streams
+    ensure_std_streams()  # a windowed exe has no console to print to
+    if "--desk" in sys.argv:                       # the Live Desk runs as its own process
+        from live_desk import run
+        return run()
+    home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QuantLens"
+    port, token = server.start(home)
+    url = f"http://127.0.0.1:{port}/?t={token}"
+    bridge = ThreadingHTTPServer(("127.0.0.1", 8765), Bridge)
+    threading.Thread(target=bridge.serve_forever, daemon=True).start()
+
+    root = tk.Tk()
+    root.title("QuantLens running")
+    from_phone = queue.Queue()
+    link = phone_link.receive(home, from_phone.put)
+    tk.Label(root, text="Phone code (send to your phone, keep it private):").pack(padx=20, pady=(10, 0))
+    box = tk.Entry(root, width=60, justify="center")
+    box.insert(0, link)
+    box.config(state="readonly")
+    box.pack()
+    tk.Label(root, text="Keep this window open (minimise it) to receive signals.", padx=20, pady=10).pack()
+    tk.Button(root, text="Open QuantLens", command=lambda: open_window(url)).pack(pady=(0, 10))
+
+    def popup(n):
+        w = tk.Toplevel(root)
+        w.title("QuantLens signal")
+        w.attributes("-topmost", True)
+        side = str(n.get("side") or "").upper()
+        color = {"CE": "#1b823c", "PE": "#c62828"}.get(side, "#424242")
+        tk.Label(w, text=n.get("title", ""), bg=color, fg="white", font=("Segoe UI", 16, "bold"),
+                 wraplength=460, padx=10, pady=10).pack(fill="x")
+        box = tk.Text(w, width=52, height=22, wrap="word", font=("Segoe UI", 10))
+        box.insert("1.0", n.get("detail") or n.get("body", ""))
+        box.config(state="disabled")
+        box.pack(fill="both", expand=True)
+        tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
+        if server._STATE["session"].get_settings().get("notify_sound", True) and not play_tone():
+            w.bell()
+
+    def send_chart(n):
+        pair = chart_symbols(n)
+        if pair:
+            LATEST.update(id=time.time(), left=pair[0], right=pair[1])
+        return pair
+
+    def tv_button(**signal):                       # the TV button switches both panes
+        return {"sent": bool(send_chart(signal))}
+
+    server._STATE["session"].tv = tv_button
+
+    asks = queue.Queue()                           # dialogs must run on the window's own thread
+
+    def on_ui(fn):
+        done, out = threading.Event(), {}
+        asks.put((fn, done, out))
+        done.wait()
+        return out.get("value")
+
+    def ask(dialog, **options):
+        root.attributes("-topmost", True)
+        try:
+            return dialog(parent=root, **options) or None
+        finally:
+            root.attributes("-topmost", False)
+
+    def pick_folder():
+        folder = on_ui(lambda: ask(filedialog.askdirectory, title="QuantLens: choose folder"))
+        return {"available": True, "folder": folder}
+
+    def serve_dialogs():
+        try:
+            if not asks.empty():
+                fn, done, out = asks.get()
+                try:
+                    out["value"] = fn()
+                finally:
+                    done.set()
+        finally:
+            root.after(200, serve_dialogs)
+
+    def tone_file():
+        return next(iter(home.glob("pc_tone.*")), None)
+
+    def mci(command):                               # Windows' built-in player: WAV and MP3
+        return ctypes.windll.winmm.mciSendStringW(command, None, 0, None)
+
+    def play_tone():
+        f = tone_file()
+        if not f:
+            return False
+        mci("close qltone")
+        if mci(f'open "{f}" type mpegvideo alias qltone') or mci("play qltone"):
+            return False
+        seconds = float(server._STATE["session"].get_settings().get("tone_max_seconds", 10))
+        root.after(int(seconds * 1000), lambda: mci("close qltone"))
+        return True
+
+    def pc_tone(action=None):
+        if action == "play":
+            return {"message": "" if on_ui(play_tone) else "No tone chosen, or the file cannot be played."}
+        path = None
+        if action == "pick":
+            path = on_ui(lambda: ask(filedialog.askopenfilename, title="QuantLens: choose tone",
+                                     filetypes=[("Sound files", "*.wav *.mp3")]))
+            if not path:
+                return {"message": "Cancelled."}
+        on_ui(lambda: mci("close qltone"))
+        for old in home.glob("pc_tone.*"):
+            old.unlink()
+        name = ""
+        if path:
+            name = Path(path).name
+            shutil.copyfile(path, home / ("pc_tone" + Path(path).suffix.lower()))
+        server._STATE["session"].set_settings({"tone_name": name})
+        return {"name": name, "message": "Tone saved: " + name if name else "Tone removed."}
+
+    server._STATE["session"].pc_tone = pc_tone
+    server._STATE["session"].pick_folder = pick_folder
+
+    def handle(n):
+        if trade.t and hold.get():          # say why, instead of silently leaving the chart
+            n = dict(n, title=f"{n.get('title', '')}\nChart NOT switched, held on the open trade: {trade.text()}")
+        else:
+            send_chart(n)
+        popup(n)
+
+    orders, windows = Orders(home), {}
+    watching = tk.BooleanVar(value=True)
+    tk.Checkbutton(root, text="Watch for BUY", variable=watching).pack()
+    status = tk.Label(root, text="BUY watcher: waiting for TradingView", padx=20, pady=6)
+    status.pack()
+
+    phone_signals = {}                          # symbol -> day it arrived from the phone
+    seen_file = home / "phone_signals.json"
+    try:
+        phone_signals.update(json.loads(seen_file.read_text()))
+    except (OSError, ValueError):
+        pass
+
+    def listed(symbol):
+        """Is this strike in today's signals (Signals tab on this PC, or alerts sent by the phone)?"""
+        today = time.strftime("%Y-%m-%d")
+        if phone_signals.get(symbol) == today:
+            return True
+        try:
+            rows = server._STATE["session"].signals(date_from=today, date_to=today, limit=500)["rows"]
+        except Exception as exc:
+            print("Signal list not readable:", exc)
+            return False
+        return any((chart_symbols(r) or [None])[0] == symbol for r in rows)
+
+    mode = tk.Label(root, text="Orders: PRACTICE")
+    mode.pack()
+
+    def dhan_setup():
+        w = tk.Toplevel(root)
+        w.title("Dhan")
+        fields = []
+        for label, hide in (("Dhan client ID", ""), ("Access token (new every day)", "*")):
+            tk.Label(w, text=label).pack(padx=20)
+            e = tk.Entry(w, width=40, show=hide)
+            e.pack(padx=20)
+            fields.append(e)
+        live = tk.BooleanVar(value=False)
+        tk.Checkbutton(w, text="Send REAL orders to Dhan", variable=live).pack(pady=6)
+
+        def save():
+            client, token = fields[0].get().strip(), fields[1].get().strip()
+            if live.get() and client and token:
+                orders.broker = DhanBroker(client, token, home)       # kept in memory only
+                threading.Thread(target=orders.broker.master, daemon=True).start()
+                mode.config(text="Orders: REAL, through Dhan", fg="red")
+            else:
+                orders.broker = PracticeBroker()
+                mode.config(text="Orders: PRACTICE", fg="black")
+            auto_off("order mode changed")                            # never carry Auto into another mode
+            for symbol in list(windows):                              # old popups show the old mode
+                close_offer(symbol)
+            w.destroy()
+
+        tk.Button(w, text="Apply", command=save).pack(pady=8)
+
+    tk.Button(root, text="Dhan setup", command=dhan_setup).pack(pady=(0, 8))
+
+    def alarm(text):
+        print(text)
+        alarm_label.config(text=time.strftime("%H:%M ") + text)
+        root.deiconify()
+        root.lift()
+        root.bell()
+
+    trade_label = tk.Label(root, padx=20)
+    trade_label.pack()
+    alarm_label = tk.Label(root, fg="red", wraplength=380)
+    alarm_label.pack()
+    trade = Trade(home, orders, alarm)
+    hold = tk.BooleanVar(value=True)
+    tk.Checkbutton(root, text="Keep chart on the open trade", variable=hold).pack()
+    tk.Button(root, text="EXIT trade now", command=lambda: trade.exit("button")).pack()
+
+    def clear_trade():
+        if trade.t and trade.t["state"] == "MANUAL":
+            trade.clear()
+            alarm_label.config(text="")
+
+    tk.Button(root, text="Clear (after checking Dhan)", command=clear_trade).pack(pady=(0, 8))
+    seen = {"reading": 0, "step": 0}
+
+    def tick_trade(readings=()):
+        try:
+            if readings or time.time() - seen["step"] >= 2:
+                seen["step"] = time.time()
+                trade.step(readings)
+        except Exception as exc:                # network trouble: keep state and try again
+            alarm_label.config(text=f"Cannot check the order: {exc}")
+        stale = trade.t and time.time() - seen["reading"] > 15
+        waiting = trade.t and trade.t["live"] != orders.broker.live
+        trade_label.config(text=trade.text() + ("\nChart not being read: script exits will be missed" if stale else "")
+                           + ("\nApply Dhan setup to manage this REAL trade" if waiting and trade.t["live"] else ""))
+
+    contracts = DhanBroker("", "", home)        # public instrument list, for lot sizes; no login needed
+
+    def fetch_list():
+        try:
+            contracts.master()
+        except Exception as exc:
+            print("Lot sizes not available yet:", exc)
+
+    threading.Thread(target=fetch_list, daemon=True).start()
+    tk.Label(root, text="Trade capital (rupees):").pack()
+    capital = tk.Entry(root, width=14, justify="center")
+    capital.insert(0, f"{orders.cfg['trade_capital']:.0f}")
+    capital.pack()
+
+    tk.Label(root, text="Max loss per trade (0 = no limit):").pack()
+    max_loss = tk.Entry(root, width=14, justify="center")
+    max_loss.insert(0, f"{orders.cfg['max_loss_per_trade']:.0f}")
+    max_loss.pack()
+
+    def save_capital():
+        try:
+            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss)]
+            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"] = money
+            orders.save()
+            saved.config(text="Save (saved)")
+        except ValueError:
+            saved.config(text="Save (enter numbers only)")
+
+    saved = tk.Button(root, text="Save", command=save_capital)
+    saved.pack(pady=(0, 8))
+
+    pins = Pin(home)
+
+    def form(title, rows, button, action):
+        w = tk.Toplevel(root)
+        w.title(title)
+        w.attributes("-topmost", True)
+        fields = {}
+        for key, label, value in rows:
+            tk.Label(w, text=label).pack(padx=30)
+            e = tk.Entry(w, justify="center", width=36, show="*" if "pin" in key or key == "old" else "")
+            e.insert(0, value)
+            e.pack(padx=30)
+            fields[key] = e
+        market = tk.BooleanVar(value=False)
+        if any(row[0] == "price" for row in rows):
+            tk.Checkbutton(w, text="Market order (price is then only approximate)", variable=market).pack()
+        msg = tk.Label(w, wraplength=320)
+        msg.pack(pady=4)
+
+        def go():
+            try:
+                msg.config(text=action(dict({k: e.get().strip() for k, e in fields.items()}, market=market.get())))
+            except Exception as exc:
+                msg.config(text=str(exc))
+            for k, e in fields.items():
+                if "pin" in k or k == "old":
+                    e.delete(0, "end")          # the PIN is asked again every time
+
+        tk.Button(w, text=button, command=go, width=20).pack(pady=(0, 10))
+
+    def manual_buy(v, source):
+        """A test or manual BUY. Same limits and log as a script BUY; the PIN is already checked."""
+        pair = chart_symbols(v)
+        price, sl, lots = float(v["price"]), float(v["sl"]), int(v["lots"])
+        if not pair or not 0 < sl < price or lots < 1:
+            raise ValueError("Check strike, expiry, price, stop loss and lots.")
+        symbol = pair[0]
+        qty = lots * contracts.contract(symbol)[2]
+        orders.open[symbol] = {"symbol": symbol, "price": price, "sl": sl, "buy": -time.time()}
+        try:
+            result = orders.place(symbol, qty, price, bool(v.get("market")))
+        finally:
+            orders.open.pop(symbol, None)
+        alarm(f"{source} BUY {symbol} x {qty}: {result}")
+        return result
+
+    def phone_buy(note):
+        try:
+            manual_buy(pins.open_phone_order(note["order"], note.get("mac")), "Phone")
+        except Exception as exc:
+            alarm(f"Phone BUY refused: {exc}")
+            with open(home / "refused_orders.log", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} phone: {exc}\n")
+
+    def test_buy():
+        def go(v):
+            pins.check(v["pin"])
+            return manual_buy(v, "PC")
+
+        form("Test BUY", [("instrument", "Instrument", "NIFTY"), ("strike", "Strike", ""), ("side", "CE or PE", "CE"),
+                          ("expiry", "Expiry YYYY-MM-DD", ""), ("price", "Limit price", ""), ("sl", "Stop loss", ""),
+                          ("lots", "Lots", "1"), ("pin", "4-digit PIN", "")], "Execute BUY", go)
+
+    def set_pin():
+        def go(v):
+            if v["pin"] != v["pin2"]:
+                raise ValueError("The two new PINs differ.")
+            pins.set(v["pin"], v.get("old", ""))
+            return "PIN saved."
+
+        rows = [("old", "Current PIN", "")] if pins.is_set() else []
+        form("Set PIN", rows + [("pin", "New 4-digit PIN", ""), ("pin2", "Repeat it", "")], "Save", go)
+
+    desk = {}
+
+    def open_desk():
+        if desk.get("process") and desk["process"].poll() is None:
+            return alarm("Live Desk is already open.")
+        import importlib.util
+        if not getattr(sys, "frozen", False) and not importlib.util.find_spec("PyQt6.QtWebEngineWidgets"):
+            return alarm("Live Desk needs PyQt6-WebEngine. Start QuantLens with start.bat to install it.")
+        command = [sys.executable, "--desk"] if getattr(sys, "frozen", False) else [sys.executable, __file__, "--desk"]
+        desk["process"] = subprocess.Popen(command, env=dict(os.environ, QL_PORT=str(port), QL_TOKEN=str(token),
+                                                              PYINSTALLER_RESET_ENVIRONMENT="1"))
+
+    tk.Button(root, text="Open Live Desk", command=open_desk, width=20).pack(pady=4)
+    tk.Button(root, text="Test BUY", command=test_buy).pack()
+    tk.Button(root, text="Set PIN", command=set_pin).pack()
+    tk.Label(root, text="Order key (type into the phone, keep private):").pack()
+    key_box = tk.Entry(root, width=36, justify="center")
+    key_box.insert(0, pins.order_key)
+    key_box.config(state="readonly")
+    key_box.pack(pady=(0, 8))
+
+    auto = {"on": False}                            # never saved: off after every restart
+    auto_button = tk.Button(root, text="AUTO: OFF", width=20)
+    auto_button.pack(pady=4)
+
+    def auto_off(why=""):
+        if auto["on"]:
+            auto["on"] = False
+            auto_button.config(text="AUTO: OFF", fg="black")
+            alarm("Auto switched off: " + why)
+
+    def auto_toggle():
+        if auto["on"]:
+            return auto_off("button")
+
+        def go(v):
+            pins.check(v["pin"])
+            if not orders.cfg["trade_capital"]:
+                raise ValueError("Save a trade capital first.")
+            auto["on"] = True
+            auto_button.config(text=f"AUTO: ON ({'REAL' if orders.broker.live else 'practice'})", fg="red")
+            return "Auto is on. You can close this window."
+
+        form("Switch Auto on", [("pin", "4-digit PIN", "")], "Switch on", go)
+
+    auto_button.config(command=auto_toggle)
+
+    def auto_buy(r):
+        """A script BUY in Auto: limit order at the script's entry, sized by capital and max loss."""
+        symbol, price = r["symbol"], r["price"]
+        try:
+            last, when = trade.last.get(symbol, (0, 0))
+            if time.time() - when <= 10 and last <= r["sl"]:
+                raise ValueError("Price is already at or below the stop loss.")
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price, contracts.contract(symbol)[2],
+                                     orders.cfg["max_loss_per_trade"], r["sl"])
+            if not lots:
+                raise ValueError("One lot is above your capital or max loss per trade.")
+            alarm(f"AUTO BUY {symbol} x {qty} at {price:g}: {orders.place(symbol, qty, price)}")
+        except Exception as exc:
+            alarm(f"AUTO skipped {symbol}: {exc}")
+
+    def auto_check():
+        if not auto["on"]:
+            return
+        if trade.t and trade.t["state"] == "MANUAL":
+            auto_off("an order needs checking in Dhan")
+        elif len(orders._today()) >= orders.cfg["max_orders_per_day"] and not trade.t:
+            auto_off("daily order limit reached")
+        elif trade.today_pnl() <= -orders.cfg["max_daily_loss"]:
+            auto_off("daily loss limit reached")
+        elif orders.broker.live and time.strftime("%H:%M") >= orders.cfg["square_off"]:
+            auto_off("square-off time")
+
+    def close_offer(symbol):
+        if symbol in windows:
+            windows.pop(symbol).destroy()
+
+    def offer(r):
+        symbol = r["symbol"]
+        close_offer(symbol)
+        w = windows[symbol] = tk.Toplevel(root)
+        w.title("QuantLens BUY")
+        w.attributes("-topmost", True)
+        tk.Label(w, text=f"BUY {symbol}\nStop loss {r['sl']:g} (not placed)", font=("Segoe UI", 14, "bold"),
+                 padx=15, pady=10).pack()
+        fields = []
+        for label, value in (("Quantity (units, not lots)", ""), ("Limit price", f"{r['price']:g}")):
+            tk.Label(w, text=label).pack()
+            e = tk.Entry(w, justify="center")
+            e.insert(0, value)
+            e.pack()
+            fields.append(e)
+        market = tk.BooleanVar(value=False)
+
+        def toggle():
+            if market.get():                    # size and check against the newest chart price
+                last, when = trade.last.get(symbol, (0, 0))
+                if time.time() - when <= 10:
+                    fields[1].delete(0, "end")
+                    fields[1].insert(0, f"{last:g}")
+                    calculate()
+
+        tk.Checkbutton(w, text="Market order", variable=market, command=toggle).pack()
+        msg = tk.Label(w, text=orders.broker.name, wraplength=320)
+        msg.pack(pady=6)
+        size = tk.Label(w, wraplength=320)
+        size.pack()
+        try:
+            lot = contracts.contract(symbol)[2]
+        except Exception as exc:
+            lot = 0
+            size.config(text=f"Lot size not found, enter quantity yourself: {exc}")
+
+        def describe(event=None):
+            try:
+                qty, price = int(fields[0].get()), float(fields[1].get())
+            except ValueError:
+                return size.config(text="Enter quantity and price.")
+            size.config(text=f"{qty // lot} lots x {lot} = {qty}\nCost {qty * price:,.0f}\n"
+                             f"Loss at stop {qty * max(price - r['sl'], 0):,.0f} + slippage and charges")
+
+        def calculate(event=None):
+            if not lot:
+                return
+            try:
+                price = float(fields[1].get())
+            except ValueError:
+                return
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price, lot,
+                                     orders.cfg["max_loss_per_trade"], r["sl"])
+            fields[0].delete(0, "end")
+            fields[0].insert(0, str(qty))
+            if lots:
+                describe()
+            else:
+                size.config(text="Set a trade capital." if not orders.cfg["trade_capital"]
+                            else f"One lot is above your capital or your max loss per trade.")
+
+        fields[1].bind("<KeyRelease>", calculate)
+        if lot:
+            fields[0].bind("<KeyRelease>", describe)
+        calculate()
+
+        tk.Label(w, text="4-digit PIN").pack()
+        pin_entry = tk.Entry(w, show="*", justify="center", width=8)
+        pin_entry.pack()
+
+        def buy():
+            try:
+                code = pin_entry.get()
+                pin_entry.delete(0, "end")
+                pins.check(code)
+                msg.config(text=orders.place(symbol, fields[0].get(), fields[1].get(), market.get()))
+                button.config(state="disabled")
+            except Exception as exc:
+                msg.config(text=str(exc))
+
+        button = tk.Button(w, text="Buy", command=buy, width=20)
+        button.pack()
+        tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
+        if not play_tone():
+            w.bell()
+
+    def watch():
+        while not READINGS.empty():
+            readings = READINGS.get()
+            if readings:
+                seen["reading"] = time.time()
+                seen["symbols"] = [r["symbol"].split(":")[-1] for r in readings]
+            tick_trade(readings)
+            status.config(text="BUY watcher: reading " + ", ".join(r["symbol"].split(":")[-1] for r in readings)
+                          if readings else "BUY watcher: cannot read the BUY values")
+            for event, data in orders.feed(readings, listed):
+                if event == "cancel":
+                    close_offer(data)
+                elif event == "conflict":
+                    status.config(text="BUY on both panes: no order offered")
+                    root.bell()
+                elif watching.get():
+                    auto_check()
+                    auto_buy(data) if auto["on"] else offer(data)
+
+    checks = {}
+    health.start(home, orders, checks)
+
+    def update_status():
+        age = time.time() - seen["reading"]
+        STATUS.update(
+            reading=seen.get("symbols", []) if age < 10 else [],
+            watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
+            trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
+            pnl=trade.today_pnl(), orders=len(orders._today()), max_orders=orders.cfg["max_orders_per_day"],
+            capital=orders.cfg["trade_capital"], max_loss=orders.cfg["max_loss_per_trade"],
+            daily=orders.cfg["max_daily_loss"], square_off=orders.cfg["square_off"],
+            phone=seen.get("phone", ""), db=checks.get("db"), dhan=checks.get("dhan", ""),
+            internet_link=time.time() - phone_link.STATE["internet"] < 100, wifi_link=phone_link.STATE["wifi"],
+            alarm=alarm_label.cget("text"))
+
+    def poll():
+        try:
+            watch()
+            tick_trade()
+            auto_check()
+            update_status()
+            while not from_phone.empty():
+                note = from_phone.get()
+                seen["phone"] = time.strftime("%H:%M")
+                if "order" in note:
+                    phone_buy(note)
+                    continue
+                pair = chart_symbols(note)
+                # a PC-button tap on an older signal must not count as one of today's
+                if pair and note.get("date", time.strftime("%Y-%m-%d")) == time.strftime("%Y-%m-%d"):
+                    phone_signals[pair[0]] = time.strftime("%Y-%m-%d")
+                    seen_file.write_text(json.dumps(phone_signals))
+                handle(note)
+            for n in server._STATE["session"].pop_notifications():
+                handle(n)
+        finally:
+            root.after(1000, poll)
+
+    if "--test" in sys.argv:  # demo signal, to check the popup and the chart switching
+        root.after(8000, lambda: handle({"title": "TEST: NIFTY 25550 CE", "detail": "Demo data only.",
+                                         "instrument": "NIFTY", "side": "CE", "strike": 25550,
+                                         "expiry": "2026-12-29"}))
+    open_window(url)
+    poll()
+    serve_dialogs()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
