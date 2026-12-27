@@ -9,6 +9,7 @@ import requests
 SERVER = "https://ntfy.sh"
 PORT = 8766
 LIMITS = {"title": 150, "body": 300, "detail": 1000, "instrument": 30, "side": 4, "strike": 20, "expiry": 20, "date": 20, "order": 400, "mac": 64}
+STATE = {"internet": 0, "wifi": False}     # for the status bar
 MAX_AGE_S = 120                     # an older signal must not move the chart
 
 
@@ -84,12 +85,14 @@ def receive(home, on_note, port=PORT):
             self.end_headers()
 
     link = code
+    STATE["wifi"] = False
     try:
         srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         ip = lan_ip()
         if ip:
             link = f"{code}@{ip}:{srv.server_address[1]}"
+            STATE["wifi"] = True
     except OSError as exc:
         print("Wi-Fi path unavailable, using internet only:", exc)
 
@@ -101,6 +104,7 @@ def receive(home, on_note, port=PORT):
                                   stream=True, timeout=(10, 90)) as r:
                     r.raise_for_status()
                     for line in r.iter_lines(chunk_size=1):
+                        STATE["internet"] = time.time()      # keepalives arrive too
                         msg = json.loads(line or b"{}")
                         if msg.get("event") != "message":
                             continue

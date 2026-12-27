@@ -1,0 +1,299 @@
+"""Live Desk: TradingView inside QuantLens. Top: live info. Right: signals and logs.
+Runs the extension's own chart.js, and talks to the same local bridge, so order rules are unchanged."""
+import html, json, os, sys, time, urllib.request
+from pathlib import Path
+
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS",       # keep reading while minimised or covered
+                      "--disable-background-timer-throttling --disable-renderer-backgrounding "
+                      "--disable-backgrounding-occluded-windows")
+
+from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSplitter,
+                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+
+from ql_android.tv import chart_symbols
+
+BRIDGE = "http://127.0.0.1:8765"
+CATCH = """window.addEventListener('message', e => {
+  if (e.data && e.data.quantlensReadings) { window.__ql = e.data.quantlensReadings; window.__qlAt = Date.now(); } });"""
+
+
+def http(url, data=None, headers=None):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(urllib.request.Request(url, data=data, headers=headers or {}), timeout=2) as r:
+        body = r.read()
+    return json.loads(body) if body else None
+
+
+# Slate-blue terminal. The rail across the top is the risk signal: teal practice, amber auto, red real money.
+TONE = {"ok": "#2BB6A3", "warn": "#E8A33D", "bad": "#E5677A", "off": "#8CA0B8"}
+STYLE = """
+QWidget { background:#121C2B; color:#E6EDF5; font-family:'Segoe UI Variable Text','Segoe UI'; font-size:13px; }
+QLabel { background:transparent; }
+QFrame#bar, QFrame#panel { background:#1A2738; border:none; border-radius:8px; }
+QFrame#bar QWidget, QFrame#panel > QLabel { background:transparent; }
+QLabel#brand { font-family:'Bahnschrift','Segoe UI'; font-size:20px; font-weight:600; }
+QLabel#key { color:#8CA0B8; font-size:11px; }
+QLabel#value { font-family:'Bahnschrift','Segoe UI'; font-size:17px; }
+QLabel#title { font-size:14px; font-weight:600; }
+QLabel#banner { background:#3A2430; color:#FFD5DB; border-left:4px solid #E5677A; padding:7px 12px; }
+QPushButton { background:#24344A; border:1px solid #2C3E55; border-radius:6px; padding:6px 14px; }
+QPushButton:hover { background:#2F4360; }
+QPushButton:focus { border-color:#2BB6A3; }
+QTableWidget, QPlainTextEdit { background:#1A2738; border:none; alternate-background-color:#1F2E42; }
+QTableWidget::item { padding:4px 8px; } QTableWidget::item:selected { background:#2F4360; }
+QHeaderView::section { background:#1A2738; color:#8CA0B8; border:none; border-bottom:1px solid #2C3E55; padding:5px 8px; }
+QPlainTextEdit { font-size:12px; color:#B9C8DA; }
+QSplitter::handle { background:#121C2B; width:6px; height:6px; }
+QScrollBar:vertical { background:transparent; width:8px; } QScrollBar::handle { background:#2C3E55; border-radius:4px; }
+QScrollBar::add-line, QScrollBar::sub-line { height:0; }
+"""
+
+
+def dot(text, tone):
+    return f"<span style='color:{TONE[tone]}'>\u25cf</span>&nbsp;{html.escape(str(text))}"
+
+
+def box(name, layout_type=QVBoxLayout):
+    frame = QFrame()
+    frame.setObjectName(name)
+    layout = layout_type(frame)
+    layout.setContentsMargins(12, 8, 12, 8)
+    return frame, layout
+
+
+def label(text="", name="", wrap=False):
+    w = QLabel(text)
+    w.setObjectName(name)
+    w.setWordWrap(wrap)
+    return w
+
+
+class Desk(QWidget):
+    def __init__(self, port, token):
+        super().__init__()
+        self.api_url, self.token = f"http://127.0.0.1:{port}/api/", token
+        self.last_id, self.rows, self.live = 0, [], {}
+        self.setWindowTitle("QuantLens Live Desk")
+
+        profile = QWebEngineProfile("quantlens-desk", QApplication.instance())     # remembers the TradingView login
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+        script = QWebEngineScript()
+        script.setSourceCode("if (location.hostname.endsWith('tradingview.com') || location.hostname === '127.0.0.1') {\n"
+                             + CATCH + (base / "extension" / "chart.js").read_text(encoding="utf-8") + "\n}")
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        profile.scripts().insert(script)
+        self.view = QWebEngineView()
+        self.page = QWebEnginePage(profile, self.view)
+        self.view.setPage(self.page)
+        self.chart_loaded = None
+        self.view.loadFinished.connect(lambda ok: setattr(self, "chart_loaded", ok))
+        self.view.setUrl(QUrl(os.environ.get("QL_CHART_URL", "https://www.tradingview.com/chart/")))
+
+        self.setStyleSheet(STYLE)
+        self.rail = QFrame()
+        self.rail.setFixedHeight(4)
+
+        head, row = box("bar", QHBoxLayout)
+        row.addWidget(label("QuantLens Desk", "brand"))
+        row.addSpacing(24)
+        self.values = {}
+        for name in ("Live", "Symbol", "Expiry", "Underlying", "Match", "Side", "State", "Last update"):
+            cell = QVBoxLayout()
+            cell.setSpacing(0)
+            cell.addWidget(label(name, "key"))
+            self.values[name] = label("-", "value")
+            cell.addWidget(self.values[name])
+            row.addLayout(cell)
+            row.addSpacing(18)
+        row.addStretch(1)
+        self.mode = label("Waiting", "title")
+        row.addWidget(self.mode)
+        reload_button = QPushButton("Reload chart (F5)")
+        reload_button.clicked.connect(self.view.reload)
+        row.addWidget(reload_button)
+        QShortcut(QKeySequence("F5"), self, self.view.reload)
+        QShortcut(QKeySequence("F11"), self, lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+
+        self.banner = label("", "banner", True)
+        self.banner.hide()
+
+        trade, inner = box("panel")
+        inner.addWidget(label("Trade", "title"))
+        self.open_trade = label("No open trade", "value", True)
+        inner.addWidget(self.open_trade)
+        grid = QGridLayout()
+        self.stats = {}
+        for n, name in enumerate(("Today's P/L", "Orders", "Capital", "Max loss per trade", "Daily stop", "Square-off")):
+            grid.addWidget(label(name, "key"), n // 2 * 2, n % 2)
+            self.stats[name] = label("-", "value")
+            grid.addWidget(self.stats[name], n // 2 * 2 + 1, n % 2)
+        inner.addLayout(grid)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Time", "Signal", "Side", "Match"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(lambda r, _: self.show_chart(self.rows[r]))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        side = QSplitter(Qt.Orientation.Vertical)
+        side.addWidget(trade)
+        for title, widget in (("Signals (double-click to chart)", self.table), ("Live log", self.log)):
+            panel, inner = box("panel")
+            inner.addWidget(label(title, "title"))
+            inner.addWidget(widget)
+            side.addWidget(panel)
+        side.setSizes([190, 340, 270])
+
+        split = QSplitter()
+        split.addWidget(self.view)
+        split.addWidget(side)
+        split.setStretchFactor(0, 1)
+        split.setSizes([1300, 360])
+
+        foot, inner = box("bar")
+        self.status, self.links = label("Waiting for QuantLens...", wrap=True), label(wrap=True)
+        inner.addWidget(self.status)
+        inner.addWidget(self.links)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 0, 8, 8)
+        root.addWidget(self.rail)
+        root.addWidget(head)
+        root.addWidget(self.banner)
+        root.addWidget(split, 1)
+        root.addWidget(foot)
+
+        for every, job in ((1000, self.bridge), (3000, self.refresh)):
+            timer = QTimer(self)
+            timer.timeout.connect(job)
+            timer.start(every)
+        self.refresh()
+
+    def api(self, name, **args):
+        return http(self.api_url + name, json.dumps(args).encode(),
+                    {"X-QL-Token": self.token, "Content-Type": "application/json"})
+
+    def show_chart(self, row):
+        pair = chart_symbols({"instrument": row.get("instrument"), "strike": row.get("recommended_strike"),
+                              "side": row.get("recommended_side"), "expiry": row.get("expiry")})
+        if pair:
+            self.switch({"left": pair[0], "right": pair[1]})
+
+    def switch(self, signal):
+        self.page.runJavaScript(f"window.postMessage({{quantlens:{json.dumps(signal)}}}, location.origin)")
+
+    def bridge(self):
+        """What the Chrome extension did: new signal to the chart, BUY readings back to the app."""
+        try:
+            s = http(BRIDGE + "/signal")
+            if s and s.get("id") != self.last_id and time.time() - s["id"] < 60:
+                self.last_id = s["id"]
+                self.switch(s)
+        except Exception:
+            pass
+        self.show_status()
+        self.page.runJavaScript("Date.now() - window.__qlAt < 3000 ? JSON.stringify(window.__ql) : null", self.send)
+
+    def show_status(self):
+        try:
+            s = http(BRIDGE + "/status")
+            read, db = s["reading"], s.get("db")
+        except Exception:
+            self.rail.setStyleSheet(f"background:{TONE['bad']}")
+            self.banner.setText("QuantLens app not reachable: orders and exits are not being handled.")
+            return self.banner.show()
+        tone = "bad" if s["real"] else "warn" if s["auto"] else "ok"
+        self.rail.setStyleSheet(f"background:{TONE[tone]}")
+        self.mode.setText(("Real money" if s["real"] else "Practice") + (", Auto on" if s["auto"] else ", Auto off"))
+        self.mode.setStyleSheet(f"color:{TONE[tone]}")
+        self.open_trade.setText(s["trade"] or "No open trade")
+        self.open_trade.setStyleSheet(f"color:{TONE['bad' if s['manual'] else 'warn' if s['trade'] else 'off']}")
+        for name, value in (("Today's P/L", f"{s['pnl']:,.0f}"), ("Orders", f"{s['orders']} of {s['max_orders']}"),
+                            ("Capital", f"{s['capital']:,.0f}"), ("Daily stop", f"{s['daily']:,.0f}"),
+                            ("Max loss per trade", f"{s['max_loss']:,.0f}" if s["max_loss"] else "No limit"),
+                            ("Square-off", s["square_off"])):
+            self.stats[name].setText(value)
+        self.stats["Today's P/L"].setStyleSheet(f"color:{TONE['bad' if s['pnl'] < 0 else 'ok' if s['pnl'] > 0 else 'off']}")
+        chart = self.chart_loaded
+        items = [dot("Reading " + ", ".join(read), "ok") if read else dot("Not reading BUY", "bad"),
+                 dot("BUY watch on", "ok") if s["watching"] else dot("BUY watch off", "warn"),
+                 dot("PIN set", "ok") if s["pin"] else dot("PIN not set", "warn"),
+                 dot("Last phone message " + (s["phone"] or "none"), "off"), dot(time.strftime("%H:%M:%S"), "off")]
+        links = [dot("TradingView loaded", "ok") if chart else
+                 dot("TradingView loading", "warn") if chart is None else dot("TradingView failed", "bad"),
+                 dot("Phone link, internet", "ok") if s.get("internet_link") else dot("Phone link, internet down", "bad"),
+                 dot("Phone link, Wi-Fi", "ok") if s.get("wifi_link") else dot("Wi-Fi link off", "warn"),
+                 dot("Dhan not used", "off") if not s["real"] else
+                 dot("Dhan connected", "ok") if s.get("dhan") == "OK" else dot("Dhan: " + (s.get("dhan") or "checking"), "bad"),
+                 dot("PC live data off", "off") if not self.live.get("running") else
+                 dot("NSE data error", "bad") if self.live.get("last_error") else dot("NSE data", "ok"),
+                 dot("Database: checking", "warn") if not db else
+                 dot("Database damaged: " + ", ".join(db["bad"]), "bad") if db["bad"] else
+                 dot("No database found", "warn") if not db["count"] else
+                 dot(f"Databases healthy ({db['count']}, {db['mb']} MB)", "ok")]
+        gap = "&nbsp;" * 6
+        self.status.setText(gap.join(items))
+        self.links.setText(gap.join(links))
+        alert = s["alarm"] or self.live.get("last_error") or ""
+        self.banner.setText(alert)
+        self.banner.setVisible(bool(alert))
+
+    def send(self, readings):
+        if readings:
+            try:
+                http(BRIDGE + "/buy", readings.encode(), {"Origin": "chrome-extension://quantlens-desk"})
+            except Exception:
+                pass
+
+    def refresh(self):
+        try:
+            s = self.api("status")
+            live = s.get("live") or {}
+            self.live = live
+            result = live.get("last_result") or {}
+            match = result.get("best_similarity")
+            shown = {"Live": "On" if live.get("running") else "Off", "Symbol": live.get("symbol"),
+                     "Expiry": live.get("expiry"), "Underlying": live.get("underlying"),
+                     "Match": f"{100 * match:.1f}%" if match is not None else None,
+                     "Side": result.get("recommended_side") or result.get("directional_side"),
+                     "State": result.get("state") or result.get("regime"),
+                     "Last update": str(live.get("last_ok") or "")[-8:]}
+            for name, value in shown.items():
+                self.values[name].setText(str(value if value not in (None, "") else "-"))
+            self.rows = sorted(self.api("alerts", limit=50) or [], key=lambda a: str(a.get("created_at") or ""),
+                               reverse=True)[:30]
+            self.table.setRowCount(len(self.rows))
+            for i, a in enumerate(self.rows):
+                sim = a.get("best_similarity")
+                cells = (str(a.get("created_at") or "")[5:19].replace("T", " "),
+                         f"{a.get('instrument')} {a.get('recommended_strike') or ''}", a.get("recommended_side") or "",
+                         f"{100 * float(sim):.0f}%" if sim is not None else "")
+                for j, value in enumerate(cells):
+                    item = QTableWidgetItem(str(value))
+                    if j == 2 and value in ("CE", "PE"):
+                        item.setForeground(QColor(TONE["ok" if value == "CE" else "bad"]))
+                    self.table.setItem(i, j, item)
+            lines = [x if isinstance(x, str) else " ".join(map(str, x.values() if isinstance(x, dict) else x))
+                     for x in (self.api("log", n=60) or [])]
+            text = "\n".join(reversed(lines))           # newest first
+            if text != self.log.toPlainText():
+                self.log.setPlainText(text)
+        except Exception as exc:
+            self.status.setText(dot(f"Cannot reach QuantLens: {exc}", "bad"))
+
+
+def run():
+    app = QApplication(sys.argv[:1])
+    desk = Desk(os.environ["QL_PORT"], os.environ["QL_TOKEN"])
+    desk.showMaximized()
+    app.exec()

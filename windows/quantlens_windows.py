@@ -9,9 +9,11 @@ from ql_android.tv import chart_symbols  # noqa: E402
 from orders import Orders, PracticeBroker  # noqa: E402
 from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
+import health  # noqa: E402
 from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
+STATUS = {}  # what the Live Desk status bar shows
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
 
@@ -35,7 +37,7 @@ class Bridge(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        body = json.dumps(LATEST).encode()
+        body = json.dumps(STATUS if self.path == "/status" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -57,6 +59,9 @@ def main():
     from tkinter import filedialog
     from app_paths import ensure_std_streams
     ensure_std_streams()  # a windowed exe has no console to print to
+    if "--desk" in sys.argv:                       # the Live Desk runs as its own process
+        from live_desk import run
+        return run()
     home = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QuantLens"
     port, token = server.start(home)
     url = f"http://127.0.0.1:{port}/?t={token}"
@@ -374,6 +379,19 @@ def main():
         rows = [("old", "Current PIN", "")] if pins.is_set() else []
         form("Set PIN", rows + [("pin", "New 4-digit PIN", ""), ("pin2", "Repeat it", "")], "Save", go)
 
+    desk = {}
+
+    def open_desk():
+        if desk.get("process") and desk["process"].poll() is None:
+            return alarm("Live Desk is already open.")
+        import importlib.util
+        if not getattr(sys, "frozen", False) and not importlib.util.find_spec("PyQt6.QtWebEngineWidgets"):
+            return alarm("Live Desk needs PyQt6-WebEngine. Start QuantLens with start.bat to install it.")
+        command = [sys.executable, "--desk"] if getattr(sys, "frozen", False) else [sys.executable, __file__, "--desk"]
+        desk["process"] = subprocess.Popen(command, env=dict(os.environ, QL_PORT=str(port), QL_TOKEN=str(token),
+                                                              PYINSTALLER_RESET_ENVIRONMENT="1"))
+
+    tk.Button(root, text="Open Live Desk", command=open_desk, width=20).pack(pady=4)
     tk.Button(root, text="Test BUY", command=test_buy).pack()
     tk.Button(root, text="Set PIN", command=set_pin).pack()
     tk.Label(root, text="Order key (type into the phone, keep private):").pack()
@@ -530,6 +548,7 @@ def main():
             readings = READINGS.get()
             if readings:
                 seen["reading"] = time.time()
+                seen["symbols"] = [r["symbol"].split(":")[-1] for r in readings]
             tick_trade(readings)
             status.config(text="BUY watcher: reading " + ", ".join(r["symbol"].split(":")[-1] for r in readings)
                           if readings else "BUY watcher: cannot read the BUY values")
@@ -543,13 +562,31 @@ def main():
                     auto_check()
                     auto_buy(data) if auto["on"] else offer(data)
 
+    checks = {}
+    health.start(home, orders, checks)
+
+    def update_status():
+        age = time.time() - seen["reading"]
+        STATUS.update(
+            reading=seen.get("symbols", []) if age < 10 else [],
+            watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
+            trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
+            pnl=trade.today_pnl(), orders=len(orders._today()), max_orders=orders.cfg["max_orders_per_day"],
+            capital=orders.cfg["trade_capital"], max_loss=orders.cfg["max_loss_per_trade"],
+            daily=orders.cfg["max_daily_loss"], square_off=orders.cfg["square_off"],
+            phone=seen.get("phone", ""), db=checks.get("db"), dhan=checks.get("dhan", ""),
+            internet_link=time.time() - phone_link.STATE["internet"] < 100, wifi_link=phone_link.STATE["wifi"],
+            alarm=alarm_label.cget("text"))
+
     def poll():
         try:
             watch()
             tick_trade()
             auto_check()
+            update_status()
             while not from_phone.empty():
                 note = from_phone.get()
+                seen["phone"] = time.strftime("%H:%M")
                 if "order" in note:
                     phone_buy(note)
                     continue
