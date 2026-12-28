@@ -7,6 +7,7 @@ import requests
 API = "https://api.dhan.co/v2"
 MASTER = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"
 _download = threading.Lock()
+_found = {}                                 # (list file, symbol) -> contract
 
 
 def max_quantity(capital, price, lot, max_loss=0, sl=0):
@@ -45,9 +46,16 @@ class DhanBroker:
             raise ValueError("Cannot understand symbol " + symbol)
         exch, name, yymmdd, cp, strike = m.group(1, 2, 3, 4, 5)
         expiry = datetime.datetime.strptime(yymmdd, "%y%m%d").date().isoformat()
+        path = self.master()
+        if (str(path), symbol) in _found:
+            return _found[str(path), symbol]
         found = []
-        with open(self.master(), newline="", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            header = next(csv.reader([f.readline()]))
+            for line in f:
+                if expiry not in line or name not in line:     # cheap text test before the full parse
+                    continue
+                row = dict(zip(header, next(csv.reader([line]))))
                 if (row.get("UNDERLYING_SYMBOL") == name and row.get("EXCH_ID") == exch
                         and row.get("SM_EXPIRY_DATE", "")[:10] == expiry
                         and row.get("OPTION_TYPE") == ("CE" if cp == "C" else "PE")
@@ -55,7 +63,8 @@ class DhanBroker:
                     found.append(row)
         if len(found) != 1:
             raise ValueError(f"{len(found)} Dhan contracts match {symbol}. Nothing was sent.")
-        return exch, found[0], int(float(found[0]["LOT_SIZE"]))
+        _found[str(path), symbol] = exch, found[0], int(float(found[0]["LOT_SIZE"]))
+        return _found[str(path), symbol]
 
     def prepare(self, symbol, qty, price, market=False):
         """Everything that can fail safely, before anything is sent."""

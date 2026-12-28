@@ -36,3 +36,25 @@ setInterval(() => {
     window.postMessage({ quantlensReadings: readings }, location.origin);
   } catch (err) { console.warn("QuantLens BUY watcher:", err.message); }
 }, 1000);
+
+// Say on screen whether the panes really changed. One banner, reused.
+window.addEventListener("message", e => {
+  const s = e.source === window && e.data && e.data.quantlens;
+  if (!s) return;
+  setTimeout(() => {
+    let shown = [];
+    try {
+      const api = window.TradingViewApi;
+      shown = [...Array(api.chartsCount()).keys()].map(i => api.chart(i).symbol());
+    } catch (err) { console.warn("QuantLens:", err.message); }
+    const tail = t => String(t).split(":").pop();
+    const ok = shown.length && tail(shown[0]) === tail(s.left) && (shown.length < 2 || tail(shown[1]) === tail(s.right));
+    let box = document.getElementById("ql-toast");
+    if (!box) { box = document.createElement("div"); box.id = "ql-toast"; document.body.appendChild(box); }
+    box.style.cssText = "position:fixed;top:56px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;"
+      + "padding:12px 20px;border-radius:8px;font:600 15px system-ui;color:#fff;background:" + (ok ? "#147d6f" : "#c62828");
+    box.textContent = ok ? "Chart switched: " + shown.slice(0, 2).map(tail).join("  |  ") : "Chart did NOT switch to " + tail(s.left);
+    clearTimeout(box.timer);
+    box.timer = setTimeout(() => box.remove(), ok ? 5000 : 15000);
+  }, 2000);
+});

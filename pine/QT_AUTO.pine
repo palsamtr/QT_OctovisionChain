@@ -1,0 +1,852 @@
+//@version=6
+indicator("QT_AUTO", "QT_AUTO", overlay = true,
+     max_lines_count = 500, max_labels_count = 500, max_boxes_count = 500, max_polylines_count = 60, max_bars_back = 5000)
+qlShow = display.status_line
+
+// ═════════════════════ INPUTS ═════════════════════
+gM       = "SC / BC Markers"
+showMk   = input.bool(true, "Show SC / BC markers", group = gM)
+trendLen = input.int(50, "Climax lookback (bars)", minval = 10, maxval = 300, group = gM)
+climRng  = input.float(1.2, "Climax bar range (× ATR)", minval = 0.5, maxval = 5.0, step = 0.1, group = gM)
+climVol  = input.float(1.5, "Climax volume (× 20-bar average)", minval = 1.0, maxval = 6.0, step = 0.1, group = gM)
+wickRatio = input.float(1.0, "Rejection wick / body ratio", minval = 0.5, maxval = 3.0, step = 0.1, group = gM)
+closeZone = input.float(0.60, "Rejection close zone", minval = 0.50, maxval = 0.90, step = 0.05, group = gM)
+
+gG       = "Gray SC / BC (breaks the sequence)"
+pivLen   = input.int(3, "Swing strength", minval = 2, maxval = 10, group = gG)
+arMin    = input.float(2.0, "Min. automatic rally (× ATR)", minval = 0.5, maxval = 10.0, step = 0.1, group = gG)
+maxH     = input.float(10.0, "Max. range height (× ATR)", minval = 3.0, maxval = 30.0, step = 0.5, group = gG)
+minRange = input.int(15, "Min. range length (bars)", minval = 5, maxval = 200, group = gG)
+sprBars  = input.int(3, "Spring / UTAD max. bars outside", minval = 1, maxval = 10, group = gG)
+failDep  = input.float(0.30, "Break depth (part of range)", minval = 0.1, maxval = 1.0, step = 0.05, group = gG)
+maxRng   = input.int(300, "Range expiry (bars)", minval = 50, maxval = 2000, group = gG)
+maxLeg   = input.int(300, "Markup / markdown expiry (bars)", minval = 50, maxval = 2000, group = gG)
+
+gZ       = "SC Pair Shading"
+zOn      = input.bool(true, "Shade valid SC pairs", group = gZ)
+zGreen   = input.color(color.new(color.green, 82), "Sequence OK", group = gZ)
+zShowRed = input.bool(false, "Also shade broken sequences", group = gZ)
+zRed     = input.color(color.new(color.red, 82), "Sequence broken", group = gZ)
+
+// ═════════════════════ SC / BC MARKERS ═════════════════════
+atr   = ta.atr(50)
+avgV  = ta.sma(nz(volume), 20)
+rngOk = not na(atr) and high - low >= climRng * atr
+volOk = not (avgV > 0) or nz(volume) >= climVol * avgV
+newLo = low <= ta.lowest(low, trendLen)
+newHi = high >= ta.highest(high, trendLen)
+
+body   = math.max(math.abs(close - open), syminfo.mintick)
+closeP = (close - low) / math.max(high - low, syminfo.mintick)
+
+sc1 = newLo and rngOk
+sc2 = sc1 and volOk
+sc3 = sc2 and math.min(open, close) - low >= body * wickRatio and closeP >= closeZone
+bc1 = newHi and rngOk
+bc2 = bc1 and volOk
+bc3 = bc2 and high - math.max(open, close) >= body * wickRatio and closeP <= 1.0 - closeZone
+
+sc1Signal = barstate.isconfirmed and sc1
+sc2Signal = barstate.isconfirmed and sc2
+sc3Signal = barstate.isconfirmed and sc3
+bc1Signal = barstate.isconfirmed and bc1
+bc2Signal = barstate.isconfirmed and bc2
+bc3Signal = barstate.isconfirmed and bc3
+
+// ═════════════════════ GRAY SC / BC TRACKER (no drawings) ═════════════════════
+ph   = ta.pivothigh(high, pivLen, pivLen)
+pl   = ta.pivotlow(low, pivLen, pivLen)
+pBar = bar_index - pivLen
+
+var int   stage    = 0      // 0 search · 1 climax · 2 range · 3 spring/UTAD · 4 breakout
+var int   dir      = 0      // 1 accumulation · -1 distribution
+var int   startBar = na
+var float ext      = na
+var int   extBar   = na
+var float bs       = na
+var float rngH     = na
+var bool  sprOn    = false
+var float sprExt   = na
+var int   sprBar   = na
+var bool  pend     = false
+var int   pendN    = 0
+var float pendExt  = na
+var int   pendBar  = na
+var int   sosBar   = na
+var float t2       = na
+var float inv      = na
+
+if barstate.isconfirmed and not na(atr)
+    bool finished = false
+    early = bar_index - startBar < minRange
+    wickC = dir == 1 ? low : high
+    fav   = dir == 1 ? high : low
+
+    if stage == 4
+        finished := (fav - t2) * dir >= 0 or (inv - close) * dir > 0 or bar_index - sosBar > maxLeg
+    else if stage == 2 or stage == 3
+        if (close - bs) * dir > 0
+            if early
+                finished := true
+            else
+                stage  := 4
+                sosBar := bar_index
+                t2     := bs + dir * 2 * rngH
+                inv    := sprOn ? sprExt : ext
+        else if stage == 2
+            if pend
+                pendN += 1
+                if (pendExt - wickC) * dir > 0
+                    pendExt := wickC
+                    pendBar := bar_index
+                if (close - ext) * dir >= 0
+                    pend := false
+                    if not early
+                        sprOn  := true
+                        sprExt := pendExt
+                        sprBar := pendBar
+                else if (ext - close) * dir > failDep * rngH or pendN > sprBars
+                    finished := true
+            else if (ext - wickC) * dir > 0
+                if (close - ext) * dir >= 0
+                    if not early
+                        sprOn  := true
+                        sprExt := wickC
+                        sprBar := bar_index
+                else if (ext - close) * dir > failDep * rngH
+                    finished := true
+                else
+                    pend    := true
+                    pendN   := 1
+                    pendExt := wickC
+                    pendBar := bar_index
+            if sprOn
+                stage := 3
+            else if bar_index - startBar > maxRng
+                finished := true
+        else
+            finished := (sprExt - close) * dir > 0 or bar_index - sprBar > maxRng
+    else if stage == 1
+        if (ext - wickC) * dir > 0
+            ext    := wickC
+            extBar := bar_index
+        pv = dir == 1 ? ph : pl
+        if not na(pv) and pBar > extBar and (pv - ext) * dir >= arMin * atr
+            if math.abs(pv - ext) > maxH * atr
+                finished := true
+            else
+                stage := 2
+                bs    := pv
+                rngH  := math.abs(pv - ext)
+        else if bar_index - extBar > trendLen
+            finished := true
+
+    if stage == 0 and (sc2 or bc2)
+        dir      := sc2 and (not bc2 or close < open) ? 1 : -1
+        stage    := 1
+        ext      := dir == 1 ? low : high
+        extBar   := bar_index
+        startBar := bar_index
+        sprOn    := false
+        pend     := false
+        pendN    := 0
+
+    if finished
+        stage := 0
+
+zGrey = barstate.isconfirmed and extBar == bar_index
+
+// ═════════════════════ MARKER PLOTS ═════════════════════
+plotshape(showMk and sc1Signal and not sc2Signal ? low - atr * 0.15 : na, "SC-1", shape.labelup, location.absolute, color.yellow, text = "SC-1", textcolor = color.black, size = size.tiny)
+plotshape(showMk and sc2Signal and not sc3Signal ? low - atr * 0.15 : na, "SC-2", shape.labelup, location.absolute, color.orange, text = "SC-2", textcolor = color.black, size = size.tiny)
+plotshape(showMk and sc3Signal ? low - atr * 0.15 : na, "SC-3", shape.labelup, location.absolute, color.lime, text = "SC-3", textcolor = color.black, size = size.tiny)
+plotshape(showMk and bc1Signal and not bc2Signal ? high + atr * 0.15 : na, "BC-1", shape.labeldown, location.absolute, color.yellow, text = "BC-1", textcolor = color.black, size = size.tiny)
+plotshape(showMk and bc2Signal and not bc3Signal ? high + atr * 0.15 : na, "BC-2", shape.labeldown, location.absolute, color.orange, text = "BC-2", textcolor = color.black, size = size.tiny)
+plotshape(showMk and bc3Signal ? high + atr * 0.15 : na, "BC-3", shape.labeldown, location.absolute, color.red, text = "BC-3", textcolor = color.white, size = size.tiny)
+plotshape(showMk and zGrey and not sc1Signal and not bc1Signal, "Gray SC / BC", shape.circle, location.belowbar, color.gray, size = size.tiny)
+
+// ═════════════════════ VWAP ═════════════════════
+anchorIn = input.string("Auto", "Anchor Period", options = ["Auto", "Session", "Week", "Month", "Quarter", "Year", "Decade", "Century", "Rolling"])
+len      = input.int(14, "Length (Rolling only)", minval = 1)
+srcIn    = input.string("(H + L + C)/3", "Source", options = ["Open", "High", "Low", "Close", "Volume", "(H + L)/2", "(H + L + C)/3", "(O + H + L + C)/4", "(H + L + C + C)/4"])
+gB       = "Bands Settings"
+bandMode = input.string("Standard Deviation", "Bands Calculation Mode", options = ["Standard Deviation", "Percentage"], group = gB)
+on1      = input.bool(true, "Bands Multiplier #1", inline = "b1", group = gB)
+m1       = input.float(1.0, "", minval = 0.0, step = 0.1, inline = "b1", group = gB)
+offs     = input.int(0, "Offset", group = gB)
+
+src = switch srcIn
+    "Open"              => open
+    "High"              => high
+    "Low"               => low
+    "Close"             => close
+    "Volume"            => volume
+    "(H + L)/2"         => hl2
+    "(H + L + C)/3"     => hlc3
+    "(O + H + L + C)/4" => ohlc4
+    => (high + low + close + close) / 4
+
+a = anchorIn == "Auto" ? (timeframe.isintraday ? "Session" : timeframe.isdaily ? "Month" : "Year") : anchorIn
+bool newAnchor = switch a
+    "Session" => timeframe.isintraday ? session.isfirstbar : timeframe.change("D")
+    "Week"    => timeframe.change("W")
+    "Month"   => timeframe.change("M")
+    "Quarter" => timeframe.change("3M")
+    "Year"    => timeframe.change("12M")
+    "Decade"  => timeframe.change("120M")
+    "Century" => timeframe.change("1200M")
+    =>           false
+
+v = (nz(volume) > 0) ? volume : 1.0
+var float cPV  = 0.0
+var float cV   = 0.0
+var float cP2V = 0.0
+if newAnchor or bar_index == 0
+    cPV  := 0.0
+    cV   := 0.0
+    cP2V := 0.0
+cPV  += src * v
+cV   += v
+cP2V += src * src * v
+
+float sPV  = a == "Rolling" ? math.sum(src * v, len)       : cPV
+float sV   = a == "Rolling" ? math.sum(v, len)             : cV
+float sP2V = a == "Rolling" ? math.sum(src * src * v, len) : cP2V
+
+float vw  = sV > 0 ? sPV / sV : na
+float sd  = sV > 0 ? math.sqrt(math.max(sP2V / sV - vw * vw, 0.0)) : na
+float gap = (a != "Rolling" and newAnchor) ? na : 1.0
+d1 = bandMode == "Percentage" ? vw * m1 / 100 : sd * m1
+
+plot(vw * gap, "VWAP", color = color.rgb(234, 9, 241), linewidth = 2, style = plot.style_linebr, offset = offs)
+pU1 = plot(on1 ? (vw + d1) * gap : na, "Upper #1", color = color.new(#e77307, 20), style = plot.style_linebr, offset = offs)
+pL1 = plot(on1 ? (vw - d1) * gap : na, "Lower #1", color = color.new(#e9b509, 20), style = plot.style_linebr, offset = offs)
+fill(pU1, pL1, color = color.new(#064109, 92), title = "Band #1 fill")
+
+// ═════════════════════ SC PAIR SHADING ═════════════════════
+// Green: SC-1 → SC-1, SC-2 → SC-2 or SC-2 → SC-1, then a close above VWAP
+// with no other marker in between.
+// 1 = SC-1, 2 = SC-2, 9 = any other marker, 0 = none
+mk = bc1Signal or sc3Signal ? 9 : sc2Signal ? 2 : sc1Signal ? 1 : zGrey ? 9 : 0
+
+mkBar = mk != 0     // any SC / BC / gray marker on this candle
+
+shade(int fromBar, color c) =>
+    l = line.new(fromBar, close, fromBar, close + syminfo.mintick, extend = extend.both, color = #00000000)
+    r = line.new(bar_index, close, bar_index, close + syminfo.mintick, extend = extend.both, color = #00000000)
+    linefill.new(l, r, c)
+
+var int  zFirst = 0
+var int  zBar   = na
+var bool zPair  = false
+
+var array<int>   gbEnd = array.new<int>()     // bar where each green band completed
+var array<float> gbLow = array.new<float>()   // lowest low of that base
+var array<int>   gbStart = array.new<int>()   // first marker bar of that base
+
+if zOn and barstate.isconfirmed
+    if mk != 0
+        if mk != 9 and (mk == zFirst or (zFirst == 2 and mk == 1))
+            zPair := true
+        else
+            if zFirst != 0 and zShowRed
+                shade(zBar, zRed)
+            zFirst := mk == 9 ? 0 : mk
+            zBar   := bar_index
+            zPair  := false
+    if zPair and close > vw
+        shade(zBar, zGreen)
+        float baseLow = low
+        for j = 0 to bar_index - zBar
+            baseLow := math.min(baseLow, low[j])
+        gbStart.push(zBar)
+        gbEnd.push(bar_index)
+        gbLow.push(baseLow)
+        zFirst := 0
+        zPair  := false
+
+// ═════════════════════ VOLUME PROFILE (© dgtrd) ═════════════════════
+display = display.all - display.status_line
+
+vpGR = 'Volume & Sentiment Profile'
+vpSH = input.bool(true, 'Volume Profile', group = vpGR)
+vpUC = input.color(color.new(#5d606b, 50), '  Up Volume  ', inline = 'VP', group = vpGR)
+vpDC = input.color(color.new(#d1d4dc, 50), 'Down Volume ', inline = 'VP', group = vpGR)
+vaUC = input.color(color.new(#2962ff, 30), '  Value Area Up', inline = 'VA', group = vpGR)
+vaDC = input.color(color.new(#fbc02d, 30), 'Value Area Down', inline = 'VA', group = vpGR)
+spSH = input.bool(true, 'Sentiment Profile', group = vpGR)
+spUC = input.color(color.new(#26a69a, 30), '  Bullish', inline = 'BB', group = vpGR)
+spDC = input.color(color.new(#ef5350, 30), ' Bearish', inline = 'BB', group = vpGR)
+sdSH = input.bool(true, 'Supply & Demand Zones', group = vpGR)
+sdTH = input.int(15, '  Supply & Demand Threshold %', minval = 0, maxval = 41, group = vpGR, display = display) / 100
+sdSC = input.color(color.new(#ec1313, 80), '  Supply Zones', inline = 'SD', group = vpGR)
+sdDC = input.color(color.new(#0094FF, 80), 'Demand Zones', inline = 'SD', group = vpGR)
+vgSH = input.bool(true, 'Volume Profile Gaps', inline = 'vnT', group = vpGR)
+vgC = input.color(color.new(#ff9800, 80), '', inline = 'vnT', group = vpGR)
+vgNoN = input.int(7, '  Node Detection %', minval = 0, maxval = 100, display = display, group = vpGR) / 100
+pcSH = input.string('Developing POC', 'Point of Control', options = ['None', 'Developing POC', 'Last (Line)'], inline = 'POC', group = vpGR, display = display)
+pocC = input.color(#f44336, '', inline = 'POC', group = vpGR)
+pocW = input.int(2, '', minval = 1, inline = 'POC', group = vpGR, display = display)
+vpVA = input.float(68, 'Value Area (%)', minval = 0, maxval = 100, group = vpGR, display = display) / 100
+vahS = input.bool(true, 'Value Area High (VAH)', inline = 'VAH', group = vpGR)
+vahC = input.color(#2962ff, '', inline = 'VAH', group = vpGR)
+vahW = input.int(1, '', minval = 1, inline = 'VAH', group = vpGR, display = display)
+vlSH = input.bool(true, 'Value Area Low (VAL)', inline = 'VAL', group = vpGR)
+valC = input.color(#2962ff, '', inline = 'VAL', group = vpGR)
+valW = input.int(1, '', minval = 1, inline = 'VAL', group = vpGR, display = display)
+spP1 = 'Bar Polarity'
+spP2 = 'Bar Buying/Selling Pressure'
+vpPT = input.string(spP1, 'Profile Polarity Method', options = [spP1, spP2], display = display, group = vpGR)
+vsPT = vpPT == spP1
+vpLR = input.string('Fixed Range', 'Profile Lookback Range', options = ['Fixed Range', 'Visible Range'], display = display, group = vpGR)
+vpRL = vpLR == 'Visible Range'
+vpLN = input.int(360, '  Fixed Range Length', minval = 10, maxval = 5000, step = 10, display = display, group = vpGR)
+vpLN := last_bar_index < vpLN ? last_bar_index : vpLN - 1
+vpLV = input.bool(true, 'Profile Price Levels', inline = 'BBe', group = vpGR)
+rpLS = input.string('Small', '', options = ['Tiny', 'Small', 'Normal'], inline = 'BBe', group = vpGR, display = display)
+vpPL = input.string('Right', 'Profile Placement', options = ['Right', 'Left'], group = vpGR, display = display)
+vpRT = vpPL == 'Right'
+vpNR = input.int(100, 'Profile Number of Rows', minval = 10, maxval = 150, step = 10, group = vpGR, display = display)
+vpWD = input.float(31, 'Profile Width (%)', minval = 0, maxval = 250, group = vpGR, display = display) / 100
+vpHO = input.int(13, 'Profile Horizontal Offset', maxval = 50, group = vpGR, display = display)
+vaBG = input.bool(false, 'Value Area Background  ', inline = 'vBG', group = vpGR)
+vBGC = input.color(color.new(#2962ff, 89), '', inline = 'vBG', group = vpGR)
+vpBG = input.bool(false, 'Profile Range Background ', inline = 'pBG', group = vpGR)
+bgC = input.color(color.new(#2962ff, 95), '', inline = 'pBG', group = vpGR)
+
+vhGR = 'Volume Histogram'
+vhSH = input.bool(true, 'Volume Histogram', group = vhGR)
+vmaS = input.bool(true, 'Volume MA,         Length', inline = 'vol2', group = vhGR)
+vmaL = input.int(21, '', minval = 1, inline = 'vol2', group = vhGR, display = display)
+vhUC = input.color(color.new(#26a69a, 30), '  Growing', inline = 'vol1', group = vhGR)
+vhDC = input.color(color.new(#ef5350, 30), 'Falling', inline = 'vol1', group = vhGR)
+vmaC = input.color(color.new(#2962ff, 0), 'Volume MA', inline = 'vol1', group = vhGR)
+vhPL = input.string('Top', '  Placement', options = ['Top', 'Bottom'], group = vhGR, display = display)
+vhLP = vhPL == 'Top'
+vhHT = 11 - input.int(8, '  Height', minval = 1, maxval = 10, group = vhGR, display = display)
+vhVO = input.int(1, '  Vertical Offset', minval = 0, maxval = 20, group = vhGR, display = display) / 20
+
+cbGR = 'Volume-Weighted Bar Coloring'
+vwcb = input.bool(false, 'Volume-Weighted Bar Coloring', group = cbGR)
+upTH = input.float(1.618, '  Upper Threshold', minval = 1., step = .1, group = cbGR, display = display)
+dnTH = input.float(0.618, '  Lower Threshold', minval = .1, step = .1, group = cbGR, display = display)
+
+gEn      = 'Entry: green band base, then red + non-red group'
+enOn     = input.bool(true, 'Show ENTRY / SL', group = gEn)
+dojiBuf  = input.float(0.05, 'Doji buffer (price points)', minval = 0.0, step = 0.01, group = gEn)
+tbOn     = input.bool(true, 'Show trade table', group = gEn)
+tbRows   = input.int(10, 'Trades listed', minval = 1, maxval = 30, group = gEn)
+tbPosIn  = input.string('Bottom Right', 'Table position', options = ['Bottom Right', 'Top Right', 'Bottom Left', 'Top Left'], group = gEn)
+tbPos    = tbPosIn == 'Top Right' ? position.top_right : tbPosIn == 'Bottom Left' ? position.bottom_left : tbPosIn == 'Top Left' ? position.top_left : position.bottom_right
+var table trTb = table.new(tbPos, 6, 32, border_width = 1)
+
+type bar
+    float o = open
+    float h = high
+    float l = low
+    float c = close
+    float v = volume
+    int i = bar_index
+
+type barData
+    array<float> bh
+    array<float> bl
+    array<float> bv
+    array<bool> bp
+    array<int> bn
+
+type volData
+    array<float> vt
+    array<float> vb
+    array<float> vd
+
+type tVP
+    array<box> vp
+    array<chart.point> pPC
+    polyline dPC
+    int pcL
+    int laP
+    int lbP
+    int sI
+
+type tVH
+    array<line> vh
+    array<chart.point> pMA
+    polyline vMA
+
+var barData bD = barData.new(array.new<float>(na), array.new<float>(na), array.new<float>(na), array.new<bool>(na), array.new<int>(na))
+volData vD = volData.new(array.new<float>(vpNR, 0.), array.new<float>(vpNR, 0.), array.new<float>(vpNR, 0.))
+var tVP VP = tVP.new(array.new<box>(na), array.new<chart.point>(na), polyline.new(na), na, na, na, na)
+var tVH VH = tVH.new(array.new<line>(na), array.new<chart.point>(na), polyline.new(na))
+array<bar> ltfBD = array.new<bar>(1, bar.new())
+var float pHST = na
+var float pLST = na
+var string ltf = na
+
+f_drawLineX(_x1, _y1, _x2, _y2, _xloc, _extend, _color, _style, _width) =>
+    var id = line.new(_x1, _y1, _x2, _y2, _xloc, _extend, _color, _style, _width)
+    line.set_xy1(id, _x1, _y1)
+    line.set_xy2(id, _x2, _y2)
+    line.set_color(id, _color)
+
+f_drawLabelX(_x, _y, _text, _color, _style, _textcolor, _size, _tooltip) =>
+    var lb = label.new(_x, _y, _text, xloc.bar_index, yloc.price, _color, _style, _textcolor, _size, text.align_left, _tooltip)
+    lb.set_xy(_x, _y)
+    lb.set_text(_text)
+    lb.set_tooltip(_tooltip)
+    lb.set_textcolor(_textcolor)
+
+getData(_ltf) =>
+    request.security_lower_tf(syminfo.tickerid, _ltf, bar.new(), ignore_invalid_timeframe = true)
+
+var string[] secTF = array.from('1S','5S','15S','30S')
+var string[] minTF = array.from('1','3','5','15','30','60','120','240','1D')
+
+f_gTF(_lookback) =>
+    int tfInSec   = timeframe.in_seconds(timeframe.period)
+    int totalSec  = tfInSec * _lookback
+    int mInSec    = 60
+    if timeframe.isseconds
+        string result = '1S'
+        for tfStr in secTF
+            int ltfSec = timeframe.in_seconds(tfStr)
+            if totalSec / ltfSec < 5000
+                result := tfStr
+                break
+        result
+    else
+        int ltfSec = 1 * mInSec
+        result = timeframe.period
+        for tfStr in minTF
+            ltfSec := timeframe.in_seconds(tfStr)
+            if totalSec / ltfSec < 5000
+                result := tfStr
+                break
+        result
+
+f_gTS(_t) =>
+    switch _t
+        'Tiny' => size.tiny
+        'Small' => size.small
+        'Normal' => size.normal
+        => size.auto
+
+f_crossingLevelX(_price, _level) =>
+    _level > _price and _level < _price[1] or _level < _price and _level > _price[1]
+
+alarm(_message) =>
+    alert(syminfo.ticker + ' ' + _message + ', price ' + str.tostring(close, format.mintick) + ', timeframe ' + timeframe.period, alert.freq_once_per_bar)
+
+nzV = nz(volume)
+vSMA = ta.sma(nzV, vmaL)
+rpS = f_gTS(rpLS)
+
+if time == chart.left_visible_bar_time
+    VP.sI := bar_index
+
+if vpRL
+    vpLN := last_bar_index - VP.sI
+
+if bar_index == last_bar_index - vpLN
+    VP.sI := bar_index
+    pLST := low
+    pHST := high
+else if bar_index > last_bar_index - vpLN
+    pLST := math.min(low, pLST)
+    pHST := math.max(high, pHST)
+
+if barstate.isfirst or vpRL
+    ltf := f_gTF(vpLN)
+
+ltfBD := getData(ltf)
+
+if barstate.ishistory and bar_index >= last_bar_index - vpLN and bar_index < last_bar_index and ltfBD.size() > 0
+    if not na(nz(ltfBD.get(0).v))
+        for i = 0 to ltfBD.size() - 1 by 1
+            bD.bh.push(ltfBD.get(i).h)
+            bD.bl.push(ltfBD.get(i).l)
+            bD.bv.push(ltfBD.get(i).v)
+            if vsPT
+                bD.bp.push(ltfBD.get(i).c > ltfBD.get(i).o)
+            else
+                bD.bp.push(ltfBD.get(i).c - ltfBD.get(i).l > ltfBD.get(i).h - ltfBD.get(i).c)
+        bD.bn.push(ltfBD.size())
+
+pSTP = (pHST - pLST) / vpNR
+
+if barstate.islast and ltfBD.size() > 0
+    if VP.vp.size() > 0
+        for i = VP.vp.size() - 1 to 0
+            box.delete(VP.vp.shift())
+
+    if bD.bn.size() > vpLN
+        qt = bD.bn.shift()
+        for i = 0 to qt - 1 by 1
+            bD.bh.shift()
+            bD.bl.shift()
+            bD.bv.shift()
+            bD.bp.shift()
+
+    if not na(VP.dPC)
+        VP.pPC.clear()
+        VP.dPC.delete()
+
+    if not na(nz(ltfBD.get(0).v))
+        for i = 0 to ltfBD.size() - 1 by 1
+            bD.bh.push(ltfBD.get(i).h)
+            bD.bl.push(ltfBD.get(i).l)
+            bD.bv.push(ltfBD.get(i).v)
+            if vsPT
+                bD.bp.push(ltfBD.get(i).c > ltfBD.get(i).o)
+            else
+                bD.bp.push(ltfBD.get(i).c - ltfBD.get(i).l > ltfBD.get(i).h - ltfBD.get(i).c)
+        bD.bn.push(ltfBD.size())
+
+    bI = vpLN
+    bSZ = 0
+    aSZ = bD.bv.size()
+
+    for aI = 0 to aSZ - 1 by 1
+        lH = bD.bh.get(aI)
+        lL = bD.bl.get(aI)
+        lV = bD.bv.get(aI)
+        lR = math.max(lH - lL, syminfo.mintick)
+        int sSI = math.max(math.floor((lL - pLST) / pSTP), 0)
+        int eSI = math.min(math.floor((lH - pLST) / pSTP), vpNR - 1)
+
+        for pLI = sSI to eSI
+            float pL = pLST + pLI * pSTP
+            vPOR = switch
+                lL >= pL and lH > pL + pSTP => (pL + pSTP - lL) / lR
+                lH <= pL + pSTP and lL < pL => (lH - pL) / lR
+                lL >= pL and lH <= pL + pSTP => 1
+                => pSTP / lR
+            vD.vt.set(pLI, vD.vt.get(pLI) + lV * vPOR)
+            if bD.bp.get(aI)
+                vD.vb.set(pLI, vD.vb.get(pLI) + lV * vPOR)
+
+        if pcSH == 'Developing POC'
+            if aI == bD.bn.get(vpLN - bI)
+                VP.pPC.push(chart.point.from_index(bar_index[bI], math.avg(high[bI], low[bI])))
+                VP.pPC.push(chart.point.from_index(bar_index[bI] + 1, pLST + (vD.vt.indexof(vD.vt.max()) + .5) * pSTP))
+                bSZ := bSZ + bD.bn.get(vpLN - bI)
+                bI := bI - 1
+            else if aI == bSZ + bD.bn.get(vpLN - bI) and bSZ != 0
+                VP.pPC.push(chart.point.from_index(bar_index[bI] + 1, pLST + (vD.vt.indexof(vD.vt.max()) + .5) * pSTP))
+                bSZ := bSZ + bD.bn.get(vpLN - bI)
+                bI := bI - 1
+            else if bI == 0
+                VP.pPC.push(chart.point.from_index(bar_index[bI] + 1, pLST + (vD.vt.indexof(vD.vt.max()) + .5) * pSTP))
+                bSZ := bSZ + bD.bn.get(vpLN - bI)
+
+    VP.dPC := polyline.new(VP.pPC, false, false, xloc.bar_index, pocC, color(na), line.style_solid, pocW)
+
+    for i = 0 to vpNR - 1 by 1
+        bbp = 2 * vD.vb.get(i) - vD.vt.get(i)
+        vD.vd.set(i, vD.vd.get(i) + bbp * (bbp > 0 ? 1 : -1))
+
+    VP.pcL := vD.vt.indexof(vD.vt.max())
+    ttV = math.max(vD.vt.sum(), 1e-10) * vpVA
+    va = vD.vt.get(VP.pcL)
+    VP.laP := VP.pcL
+    VP.lbP := VP.pcL
+
+    var int maxIter = vpNR * 2
+    int iterCount = 0
+
+    while va < ttV and iterCount < maxIter
+        iterCount += 1
+        if VP.lbP == 0 and VP.laP == vpNR - 1
+            break
+        vaP = 0.
+        if VP.laP < vpNR - 1
+            vaP := vD.vt.get(VP.laP + 1)
+        vbP = 0.
+        if VP.lbP > 0
+            vbP := vD.vt.get(VP.lbP - 1)
+        if vaP >= vbP
+            va += vaP
+            VP.laP += 1
+        else
+            va += vbP
+            VP.lbP -= 1
+
+    vaH = pLST + (VP.laP + 1.) * pSTP
+    poc = pLST + (VP.pcL + .5) * pSTP
+    vaL = pLST + (VP.lbP + .0) * pSTP
+    pLN = vpLN > 360 ? 360 : vpLN
+
+    if vahS
+        f_drawLineX(VP.sI, vaH, vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index : last_bar_index, vaH, xloc.bar_index, extend.none, vahC, line.style_solid, vahW)
+    if pcSH == 'Last (Line)'
+        f_drawLineX(VP.sI, poc, last_bar_index, poc, xloc.bar_index, extend.none, pocC, line.style_solid, pocW)
+    if vlSH
+        f_drawLineX(VP.sI, vaL, vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index : last_bar_index, vaL, xloc.bar_index, extend.none, valC, line.style_solid, valW)
+    if vaBG
+        VP.vp.push(box.new(VP.sI, vaL, last_bar_index, vaH, vBGC, 1, line.style_dotted, bgcolor = vBGC))
+    if vpBG
+        VP.vp.push(box.new(VP.sI, pLST, last_bar_index, pHST, bgC, 1, line.style_dotted, bgcolor = bgC))
+
+    if vpLV
+        f_drawLabelX(vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index : last_bar_index, pHST, str.tostring(pHST, format.mintick), color.new(chart.fg_color, 89), vpRT ? not vpSH and not spSH ? label.style_label_left : label.style_label_down : label.style_label_left, chart.fg_color, rpS, 'Profile High')
+        f_drawLabelX(vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index + (spSH ? int(vD.vd.max() / vD.vt.max() * pLN * vpWD) : 0) : last_bar_index, vaH, str.tostring(vaH, format.mintick), color.new(vahC, 89), label.style_label_left, vahC, rpS, 'Value Area High')
+        f_drawLabelX(vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index + (spSH ? int(vD.vd.max() / vD.vt.max() * pLN * vpWD) : 0) : last_bar_index, poc, str.tostring(poc, format.mintick), color.new(pocC, 89), label.style_label_left, pocC, rpS, 'Point of Control')
+        f_drawLabelX(vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index + (spSH ? int(vD.vd.max() / vD.vt.max() * pLN * vpWD) : 0) : last_bar_index, vaL, str.tostring(vaL, format.mintick), color.new(valC, 89), label.style_label_left, valC, rpS, 'Value Area Low')
+        f_drawLabelX(vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : spSH ? vpHO : 0) + last_bar_index : last_bar_index, pLST, str.tostring(pLST, format.mintick), color.new(chart.fg_color, 89), vpRT ? not vpSH and not spSH ? label.style_label_left : label.style_label_up : label.style_label_left, chart.fg_color, rpS, 'Profile Low')
+
+    if vgSH
+        var bool uNth = false
+        var bool lNth = false
+        noN = int(vpNR * vgNoN)
+        tVT = vD.vt.copy()
+        for index = 1 to noN
+            tVT.unshift(vD.vt.max())
+            tVT.push(vD.vt.max())
+
+        for vn = 0 to vpNR - 1 + 2 * noN
+            if vn >= 2 * noN
+                for cVN = vn - 2 * noN to vn - noN - 1
+                    if tVT.get(vn - noN) >= tVT.get(cVN)
+                        uNth := false
+                        break
+                    else
+                        uNth := true
+                for cVN = vn - noN + 1 to vn
+                    if tVT.get(vn - noN) >= tVT.get(cVN)
+                        lNth := false
+                        break
+                    else
+                        lNth := true
+                if uNth and lNth
+                    VP.vp.push(box.new(bar_index[vpLN], pLST + (vn - 2 * noN + .1) * pSTP, vpRT ? int(pLN * vpWD + vpHO) + last_bar_index : bar_index, pLST + (vn - 2 * noN + .9) * pSTP, color(na), bgcolor = vgC, xloc = xloc.bar_index))
+
+    for i = 0 to vpNR - 1 by 1
+        maxVol = math.max(vD.vt.max(), 1e-10)
+
+        if vpSH
+            sBI = vpRT ? int(pLN * vpWD + vpHO) + int(last_bar_index - vD.vb.get(i) / maxVol * pLN * vpWD) : VP.sI
+            eBI = vpRT ? int(pLN * vpWD + vpHO) + last_bar_index : int(sBI + vD.vb.get(i) / maxVol * pLN * vpWD)
+            VP.vp.push(box.new(sBI, pLST + (i + .1) * pSTP, eBI, pLST + (i + .9) * pSTP, color(na), bgcolor = i >= VP.lbP and i <= VP.laP ? vaUC : vpUC))
+            sBI := vpRT ? sBI : eBI
+            eBI := vpRT ? sBI - int((vD.vt.get(i) - vD.vb.get(i)) / maxVol * pLN * vpWD) : sBI + int((vD.vt.get(i) - vD.vb.get(i)) / maxVol * pLN * vpWD)
+            VP.vp.push(box.new(sBI, pLST + (i + .1) * pSTP, eBI, pLST + (i + .9) * pSTP, color(na), bgcolor = i >= VP.lbP and i <= VP.laP ? vaDC : vpDC))
+
+        if spSH
+            sBI = vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : vpHO) + int(last_bar_index + vD.vd.get(i) / maxVol * pLN * vpWD) : VP.sI
+            eBI = vpRT ? (vpSH ? int(pLN * vpWD + vpHO) : vpHO) + last_bar_index : vpRL ? int(sBI + vD.vd.get(i) / maxVol * pLN * vpWD) : int(sBI - vD.vd.get(i) / maxVol * pLN * vpWD)
+            bbp = 2 * vD.vb.get(i) - vD.vt.get(i)
+            VP.vp.push(box.new(sBI + 1, pLST + (i + .1) * pSTP, eBI + 1, pLST + (i + .9) * pSTP, color(na), bgcolor = bbp > 0 ? spUC : spDC))
+
+        if sdSH and vD.vt.get(i) / maxVol < sdTH
+            sdC = pLST + (i + 0.50) * pSTP > pLST + (VP.pcL + .5) * pSTP ? sdSC : sdDC
+            VP.vp.push(box.new(bar_index[vpLN], pLST + (i + 1.) * pSTP, bar_index, pLST + (i + .0) * pSTP, color(na), bgcolor = sdC))
+
+// ── Volume histogram
+pHSTv = ta.highest(high, vpLN < 497 ? vpLN : 496)
+pLSTv = ta.lowest(low, vpLN < 497 ? vpLN : 496)
+vHST = ta.highest(nzV, vpLN < 497 ? vpLN : 496)
+vMAR = nzV / vSMA
+
+if barstate.islast and not na(nzV) and vhSH and vSMA > 0
+    pCHR = (pHSTv - pLSTv) / pHSTv
+    if VH.vh.size() > 0
+        for i = 0 to VH.vh.size() - 1 by 1
+            line.delete(VH.vh.shift())
+    VH.pMA.clear()
+    VH.vMA.delete()
+
+    for bI = 0 to vpLN by 1
+        if VH.vh.size() < 500
+            VH.vh.push(line.new(bar_index[bI], vhLP ? pHST + pHSTv * pCHR * vhVO : pLST - pLSTv * pCHR * vhVO, bar_index[bI], (vhLP ? pHST + pHSTv * pCHR * vhVO : pLST - pLSTv * pCHR * vhVO) * (1 + (vhLP ? 1 : -1) * nzV[bI] / vHST * pCHR / vhHT), xloc.bar_index, extend.none, close[bI] > open[bI] ? vhUC : vhDC, line.style_solid, 2))
+            if vmaS and not na(vSMA[bI])
+                VH.pMA.push(chart.point.from_index(bar_index[bI], (vhLP ? pHST + pHSTv * pCHR * vhVO : pLST - pLSTv * pCHR * vhVO) * (1 + (vhLP ? 1 : -1) * nzV[bI] / vHST * pCHR / vhHT / vMAR[bI])))
+
+    VH.vMA := polyline.new(VH.pMA, false, false, xloc.bar_index, vmaC, color(na), line.style_solid, 1)
+
+// ── Bar colouring and alerts
+barcolor(vwcb and not na(nzV) ? nzV > vSMA * upTH ? open < close ? #006400 : #910000 : nzV < vSMA * dnTH ? open < close ? #7FFFD4 : #FF9800 : na : na, title = 'Volume Weighted Colored Bars', editable = false)
+
+if f_crossingLevelX(close[1], pLST + (VP.pcL + .50) * pSTP) and pcSH != 'None'
+    alarm('price action ' + (close[1] > pLST + (VP.pcL + .50) * pSTP ? 'crossed above ' : 'crossed below ') + 'the point of control line')
+if f_crossingLevelX(close[1], pLST + (VP.laP + 1.00) * pSTP) and vahS
+    alarm('price action ' + (close[1] > pLST + (VP.laP + 1.00) * pSTP ? 'crossed above ' : 'crossed below ') + 'the value area high line')
+if f_crossingLevelX(close[1], pLST + (VP.lbP + 0.00) * pSTP) and vlSH
+    alarm('price action ' + (close[1] > pLST + (VP.lbP + 0.00) * pSTP ? 'crossed above ' : 'crossed below ') + 'the value area low line')
+if nzV > vSMA * upTH and (vwcb or vhSH)
+    alarm('high volume detected')
+if nzV > vSMA * 4.669 and (vwcb or vhSH)
+    alarm('watch out volume spike detected, may be a sign of exhaustion')
+
+// ═════════════════════ ENTRY / SL (candle by candle) ═════════════════════
+enLen  = input.int(360, 'Entry POC lookback (bars)', minval = 50, maxval = 1000, group = gEn)
+enRows = input.int(100, 'Entry POC rows', minval = 10, maxval = 150, group = gEn)
+
+var int   eBp    = -1      // latest base
+var bool  eUsed  = false
+var bool  ePend  = false
+var bool  eIn    = false
+var float eEnt   = na
+var float eStp   = na
+var int   ePairX = na
+var bool  eGrp   = false
+var float eGHi   = na
+var float eGLo   = na
+var int   eGS    = na
+var int   eOkS   = na
+var int   eOkE   = na
+var float eOkHi  = na
+var array<int>   trIn  = array.new<int>()
+var array<float> trEnt = array.new<float>()
+var array<float> trSl  = array.new<float>()
+var array<int>   trOut = array.new<int>()
+
+if enOn
+    // 1) red + non-red groups, closed candles only
+    bool eFresh = false
+    if barstate.isconfirmed
+        float eBody = math.round_to_mintick(close - open)
+        if eBody < -dojiBuf
+            eGrp := true
+            eGS  := bar_index
+            eGHi := high
+            eGLo := low
+        else if eGrp
+            eGHi := math.max(eGHi, high)
+            eGLo := math.min(eGLo, low)
+            if eBody > dojiBuf and eGLo <= vw and eGHi >= vw
+                // POC of the last enLen candles ending here; never changes later
+                int eN = math.min(enLen, bar_index + 1)
+                float hh = high
+                float ll = low
+                for j = 0 to eN - 1
+                    hh := math.max(hh, high[j])
+                    ll := math.min(ll, low[j])
+                float stepP = (hh - ll) / enRows
+                if stepP > 0
+                    bins = array.new<float>(enRows, 0.0)
+                    for j = 0 to eN - 1
+                        int a1 = math.max(math.min(math.floor((low[j] - ll) / stepP), enRows - 1), 0)
+                        int a2 = math.max(math.min(math.floor((high[j] - ll) / stepP), enRows - 1), 0)
+                        float rg = high[j] - low[j]
+                        for b = a1 to a2
+                            float share = rg > 0 ? math.max(math.min(high[j], ll + (b + 1) * stepP) - math.max(low[j], ll + b * stepP), 0) / rg : 1.0
+                            bins.set(b, bins.get(b) + nz(volume[j]) * share)
+                    float poc = ll + (bins.indexof(bins.max()) + 0.5) * stepP
+                    if eGLo <= poc and eGHi >= poc
+                        eOkS   := eGS
+                        eOkE   := bar_index
+                        eOkHi  := eGHi
+                        eGrp   := false
+                        eFresh := true
+
+    // 2) new base
+    bool eNew = false
+    if gbEnd.size() - 1 > eBp
+        eBp   := gbEnd.size() - 1
+        eNew  := true
+        eUsed := false
+        ePend := false
+
+    // 3) manage trade / setup
+    if eIn
+        if low <= eStp
+            label.new(bar_index, eStp, 'SL', style = label.style_label_up, color = color.red, textcolor = color.white, size = size.small)
+            eIn := false
+            trOut.set(trOut.size() - 1, time)
+    else if eBp >= 0 and not eUsed
+        bool after = bar_index > gbEnd.get(eBp)
+        if ePend and high > eEnt
+            float fillPx = math.max(open, eEnt)
+            line.new(ePairX, eEnt, bar_index, eEnt, color = color.lime, width = 2)
+            line.new(ePairX, eStp, bar_index, eStp, color = color.red, width = 2)
+            label.new(bar_index, fillPx, 'ENTRY ' + str.tostring(fillPx, format.mintick) + '\nSL ' + str.tostring(eStp, format.mintick), style = label.style_label_down, color = color.lime, textcolor = color.black, size = size.large)
+            if barstate.isrealtime
+                alert(syminfo.ticker + ' ENTRY ' + str.tostring(fillPx, format.mintick) + ', SL ' + str.tostring(eStp, format.mintick), alert.freq_once_per_bar)
+            trIn.push(time)
+            trEnt.push(fillPx)
+            trSl.push(eStp)
+            trOut.push(int(na))
+            eIn   := true
+            eUsed := true
+            ePend := false
+            // stop touched on the entry candle: counted as a loss
+            if low <= eStp
+                label.new(bar_index, eStp, 'SL', style = label.style_label_up, color = color.red, textcolor = color.white, size = size.small)
+                eIn := false
+                trOut.set(trOut.size() - 1, time)
+        else if after and low <= gbLow.get(eBp)
+            eUsed := true
+            ePend := false
+        else if not ePend and barstate.isconfirmed
+            bool inBase = eNew and not na(eOkS) and eOkS >= gbStart.get(eBp) and eOkE <= gbEnd.get(eBp)
+            bool later  = eFresh and after and eOkS >= gbStart.get(eBp) and close > vw
+            if inBase or later
+                ePend  := true
+                ePairX := eOkE
+                eEnt   := eOkHi
+                eStp   := gbLow.get(eBp)
+
+    // a new marker after the base and before entry cancels it
+    if not eIn and eBp >= 0 and mkBar
+        if bar_index > gbEnd.get(eBp)
+            eUsed := true
+            ePend := false
+
+// waiting setup (dashed)
+var line wEnt = na
+var line wSl  = na
+if barstate.islast
+    line.delete(wEnt)
+    line.delete(wSl)
+    if ePend
+        wEnt := line.new(ePairX, eEnt, bar_index, eEnt, color = color.lime, style = line.style_dashed)
+        wSl  := line.new(ePairX, eStp, bar_index, eStp, color = color.red, style = line.style_dashed)
+
+// ── TRADE TABLE (newest first)
+if barstate.islast
+    table.clear(trTb, 0, 0, 5, 31)
+    if tbOn
+        hdr = array.from('Entry time', 'Entry', 'SL', 'Exit time', 'Status', 'P/L pts')
+        for c = 0 to 5
+            table.cell(trTb, c, 0, hdr.get(c), text_color = color.white, bgcolor = color.new(color.blue, 20), text_size = size.small)
+        cnt = trIn.size()
+        float total = 0.0
+        if cnt > 0
+            for j = 0 to cnt - 1
+                total += (na(trOut.get(j)) ? close : trSl.get(j)) - trEnt.get(j)
+            for r = 0 to math.min(cnt, tbRows) - 1
+                j = cnt - 1 - r
+                isOpen = na(trOut.get(j))
+                pnl = (isOpen ? close : trSl.get(j)) - trEnt.get(j)
+                vals = array.from(str.format_time(trIn.get(j), 'dd-MM-yy HH:mm', syminfo.timezone), str.tostring(trEnt.get(j), format.mintick), str.tostring(trSl.get(j), format.mintick), isOpen ? '-' : str.format_time(trOut.get(j), 'dd-MM-yy HH:mm', syminfo.timezone), isOpen ? 'OPEN' : 'SL HIT', str.tostring(pnl, format.mintick))
+                for c = 0 to 5
+                    table.cell(trTb, c, r + 1, vals.get(c), text_color = c == 5 ? (pnl >= 0 ? color.green : color.red) : chart.fg_color, bgcolor = color.new(chart.fg_color, 90), text_size = size.small)
+        lastRow = math.min(cnt, tbRows) + 1
+        table.cell(trTb, 0, lastRow, 'Trades: ' + str.tostring(cnt), text_color = chart.fg_color, text_size = size.small)
+        table.cell(trTb, 5, lastRow, str.tostring(total, format.mintick), text_color = total >= 0 ? color.green : color.red, text_size = size.small)
+
+// ── QuantLens BUY box and values (reads the trade list only; changes no calculation)
+qlHist = input.bool(false, "TEST: show historical entries (no app orders)", group = "QuantLens")
+var table qlBox = table.new(position.top_right, 1, 1)
+qlPrev = time[1]
+bool qlFresh = barstate.islast and trIn.size() > 0 and na(trOut.last()) and trIn.last() >= qlPrev and str.format_time(trIn.last(), "yyyyMMdd", syminfo.timezone) == str.format_time(timenow, "yyyyMMdd", syminfo.timezone)
+string qlTail = str.match(syminfo.ticker, "[CP][0-9]+$")
+float qlCode = qlTail == "" ? 0 : str.tonumber(str.substring(qlTail, 1)) * 10 + (str.startswith(qlTail, "C") ? 1 : 2)
+float qlBuy = qlFresh ? dayofmonth(trIn.last()) * 10000 + hour(trIn.last()) * 100 + minute(trIn.last()) : 0
+plot(qlHist ? 0 : qlCode, "QL code", display = qlShow, format = format.price, precision = 2)
+plot(qlBuy, "QL buy", display = qlShow, format = format.price, precision = 2)
+plot(qlFresh ? trEnt.last() : 0, "QL price", display = qlShow, format = format.price, precision = 2)
+plot(qlFresh ? trSl.last() : 0, "QL sl", display = qlShow, format = format.price, precision = 2)
+// SELL: whenever YOUR rules fill trOut for the last trade, the app exits it
+bool qlSold = barstate.islast and trIn.size() > 0 and not na(trOut.last())
+float qlSell = qlSold ? dayofmonth(trIn.last()) * 10000 + hour(trIn.last()) * 100 + minute(trIn.last()) : 0
+plot(qlSell, "QL sell", display = qlShow, format = format.price, precision = 2)
+plot(close, "QL last", display = qlShow, format = format.price, precision = 2)
+if barstate.islast
+    if qlHist and trIn.size() > 0
+        string qlState = na(trOut.last()) ? "OPEN" : "SL HIT"
+        table.cell(qlBox, 0, 0, "TEST BUY " + str.format_time(trIn.last(), "dd-MM HH:mm", syminfo.timezone) + "\nPrice " + str.tostring(trEnt.last(), format.mintick) + "\nSL " + str.tostring(trSl.last(), format.mintick) + "\n" + qlState, bgcolor = color.yellow, text_color = color.black, text_size = size.large)
+    else if qlHist
+        table.cell(qlBox, 0, 0, "TEST: no entries", bgcolor = color.yellow, text_color = color.black, text_size = size.large)
+    else
+        table.cell(qlBox, 0, 0, qlFresh ? "BUY" : "WAIT", bgcolor = qlFresh ? color.lime : color.gray, text_color = color.black, text_size = size.large)

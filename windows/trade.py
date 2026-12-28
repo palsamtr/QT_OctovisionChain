@@ -26,12 +26,20 @@ class Trade:
     def _save(self):
         self.path.write_text(json.dumps(self.t))
 
+    def _day(self):                             # practice and real P/L are kept apart
+        return str(datetime.date.today()) + ("" if self.orders.broker.live else " practice")
+
     def today_pnl(self):
-        return self._load(self.pnl_path, {}).get(str(datetime.date.today()), 0)
+        return self._load(self.pnl_path, {}).get(self._day(), 0)
+
+    def _drop_practice(self):                   # a practice trade must never block a real one
+        if self.t and not self.t["live"] and self.orders.broker.live:
+            self.clear()
 
     def guard(self, price, offer):
         """Reason a new buy must not be sent, or None."""
         cfg = self.orders.cfg
+        self._drop_practice()
         if self.t:
             return "A trade is already open."
         if price > offer["price"] * (1 + cfg["max_price_gap_pct"] / 100):
@@ -74,7 +82,10 @@ class Trade:
                 self.last[r["symbol"]] = (r["last"], time.time())
             if self.t and r["symbol"] == self.t["symbol"] and r.get("sell") == self.t["id"]:
                 sell = True
+        self._drop_practice()
         t, broker = self.t, self.orders.broker
+        if t and t["state"] != "MANUAL" and datetime.date.fromtimestamp(t.get("since", time.time())) < datetime.date.today():
+            return self._manual("A trade from an earlier day was still recorded as open.")
         if not t or t["state"] == "MANUAL" or t["live"] != broker.live:
             return
         if t["state"] == "BUYING":
@@ -94,7 +105,7 @@ class Trade:
         if status == "TRADED":
             pnl = round((avg - t["entry"]) * t["qty"], 2)
             days = self._load(self.pnl_path, {})
-            days[str(datetime.date.today())] = round(self.today_pnl() + pnl, 2)
+            days[self._day()] = round(self.today_pnl() + pnl, 2)
             self.pnl_path.write_text(json.dumps(days))
             self.alarm(f"Position closed. P/L {pnl:g} before charges.")
             return self.clear()

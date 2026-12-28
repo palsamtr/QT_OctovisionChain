@@ -30,7 +30,7 @@ API = {
     "alerts": ("alerts", ["limit"]),
     "tv": ("tv", ["instrument", "strike", "side", "expiry"]),
     "send_buy": ("send_buy", ["instrument", "strike", "side", "expiry", "price", "sl", "lots", "pin", "market"]),
-    "send_pc": ("send_pc", ["instrument", "strike", "side", "expiry", "date"]),
+    "send_pc": ("send_pc", ["instrument", "strike", "side", "expiry", "date", "alert_id"]),
     "signals": ("signals", ["date_from", "date_to", "side", "alert_type", "q", "limit", "offset"]),
     "export_signals": ("export_signals", ["fmt", "date_from", "date_to", "side", "alert_type", "q"]), "eod": ("eod", ["trading_date", "scope"]),
     "feedback": ("feedback", ["alert_id", "verdict", "note"]), "auto_score": ("auto_score", ["days"]),

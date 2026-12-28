@@ -58,3 +58,12 @@ The workflow first runs the parity check and the end-to-end smoke test; the APK 
 - **Not ported yet:** the TRADE READY / entry-check layer (candle book, arrow + breakout confirmation, levels, hedge advice,
   paper trades, Telegram/sound). It is wired inside the Windows `app.py`, not the engine. The modules it uses are
   already included unchanged; only its glue still needs porting. Engine alerts (forensic, FIX8, dual-engine, fingerprint) are included.
+
+## PC trading desk (Windows)
+
+- Download the `QuantLens-Windows` build from GitHub Actions, unzip it and run `QuantLens\QuantLens.exe` (keep the folder together). Or run `windows\start.bat`.
+- The small window holds capital, max loss, PIN, Dhan setup, Auto and chart lock. **Open Live Desk** shows the built-in chart.
+- Chart without Live Desk: load `windows/extension` in Chrome or Edge. Use one of the two, never both.
+- TradingView script: `pine/QT_AUTO.pine`.
+- Orders start in practice mode. Dhan client ID, token, PIN and phone keys are stored in `%LOCALAPPDATA%\QuantLens` or in memory, never in this repository.
+- A banner on the chart confirms each switch, or says that it did not happen.

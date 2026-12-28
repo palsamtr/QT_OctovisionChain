@@ -15,6 +15,7 @@ from dhan import DhanBroker, max_quantity  # noqa: E402
 LATEST = {}  # newest chart request, read by the browser add-on
 STATUS = {}  # what the Live Desk status bar shows
 FETCHED = {"at": 0}  # when a chart last asked for the signal
+MOBILE = []  # signals received from the phone, newest first
 TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
@@ -45,7 +46,7 @@ class Bridge(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/signal":
             FETCHED["at"] = time.time()
-        body = json.dumps(STATUS if self.path == "/status" else LATEST).encode()
+        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -88,19 +89,33 @@ def main():
     tk.Label(root, text="Keep this window open (minimise it) to receive signals.", padx=20, pady=10).pack()
     tk.Button(root, text="Open QuantLens", command=lambda: open_window(url)).pack(pady=(0, 10))
 
+    signal_window = {}
+
     def popup(n):
-        w = tk.Toplevel(root)
-        w.title("QuantLens signal")
-        w.attributes("-topmost", True)
+        """One window for all signals: newest on top, earlier ones stay below it."""
+        w = signal_window.get("w")
+        if not (w and w.winfo_exists()):
+            w = tk.Toplevel(root)
+            w.attributes("-topmost", True)
+            head = tk.Label(w, fg="white", font=("Segoe UI", 16, "bold"), wraplength=460, padx=10, pady=10)
+            head.pack(fill="x")
+            box = tk.Text(w, width=52, height=22, wrap="word", font=("Segoe UI", 10))
+            box.pack(fill="both", expand=True)
+            tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
+            signal_window.update(w=w, head=head, box=box, count=0)
+        head, box = signal_window["head"], signal_window["box"]
+        signal_window["count"] += 1
         side = str(n.get("side") or "").upper()
-        color = {"CE": "#1b823c", "PE": "#c62828"}.get(side, "#424242")
-        tk.Label(w, text=n.get("title", ""), bg=color, fg="white", font=("Segoe UI", 16, "bold"),
-                 wraplength=460, padx=10, pady=10).pack(fill="x")
-        box = tk.Text(w, width=52, height=22, wrap="word", font=("Segoe UI", 10))
-        box.insert("1.0", n.get("detail") or n.get("body", ""))
+        head.config(text=n.get("title", ""), bg={"CE": "#1b823c", "PE": "#c62828"}.get(side, "#424242"))
+        box.config(state="normal")
+        box.insert("1.0", f"{time.strftime('%H:%M:%S')}  {n.get('title', '')}\n{n.get('detail') or n.get('body', '')}\n\n"
+                          + "-" * 40 + "\n")
+        box.delete("600.0", "end")
+        box.see("1.0")
         box.config(state="disabled")
-        box.pack(fill="both", expand=True)
-        tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
+        w.title(f"QuantLens signals ({signal_window['count']})")
+        w.deiconify()
+        w.lift()
         if server._STATE["session"].get_settings().get("notify_sound", True) and not play_tone():
             w.bell()
 
@@ -108,7 +123,15 @@ def main():
         pair = chart_symbols(n)
         if pair:
             LATEST.update(id=time.time(), left=pair[0], right=pair[1])
+            threading.Thread(target=warm_lots, args=(pair,), daemon=True).start()
         return pair
+
+    def warm_lots(pair):
+        for symbol in pair:
+            try:
+                DhanBroker("", "", home).contract(symbol)
+            except Exception:
+                pass                                # shown later, if this strike is bought
 
     def tv_button(**signal):                       # the TV button switches both panes
         return {"sent": bool(send_chart(signal))}
@@ -479,7 +502,7 @@ def main():
             return
         if trade.t and trade.t["state"] == "MANUAL":
             auto_off("an order needs checking in Dhan")
-        elif len(orders._today()) >= orders.cfg["max_orders_per_day"] and not trade.t:
+        elif orders.count_today() >= orders.cfg["max_orders_per_day"] and not trade.t:
             auto_off("daily order limit reached")
         elif trade.today_pnl() <= -orders.cfg["max_daily_loss"]:
             auto_off("daily loss limit reached")
@@ -492,7 +515,8 @@ def main():
 
     def offer(r):
         symbol = r["symbol"]
-        close_offer(symbol)
+        for old in list(windows):                   # only the newest BUY window
+            close_offer(old)
         w = windows[symbol] = tk.Toplevel(root)
         w.title("QuantLens BUY")
         w.attributes("-topmost", True)
@@ -606,12 +630,30 @@ def main():
             lock=orders.cfg.get("chart_lock", True), locked=locked(), positions=checks.get("positions", []),
             watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
             trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
-            pnl=trade.today_pnl(), orders=len(orders._today()), max_orders=orders.cfg["max_orders_per_day"],
+            pnl=trade.today_pnl(), orders=orders.count_today(), max_orders=orders.cfg["max_orders_per_day"],
             capital=orders.cfg["trade_capital"], max_loss=orders.cfg["max_loss_per_trade"],
             daily=orders.cfg["max_daily_loss"], square_off=orders.cfg["square_off"],
             phone=seen.get("phone", ""), db=checks.get("db"), dhan=checks.get("dhan", ""),
             internet_link=time.time() - phone_link.STATE["internet"] < 100, wifi_link=phone_link.STATE["wifi"],
             alarm=alarm_label.cget("text"))
+
+    mobile_file = home / "mobile_signals.json"
+    try:
+        MOBILE[:] = json.loads(mobile_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+
+    def record_mobile(n):
+        if not n.get("instrument"):                 # test messages carry no signal
+            return
+        body = str(n.get("body") or "")
+        MOBILE.insert(0, {
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "instrument": n.get("instrument"), "strike": n.get("strike"), "side": n.get("side"), "expiry": n.get("expiry"),
+            "note": n.get("note") or (body.split("\n")[0][6:] if body.startswith("Note: ") else ""),
+            "match": n.get("match") or ""})
+        del MOBILE[200:]
+        mobile_file.write_text(json.dumps(MOBILE), encoding="utf-8")
 
     def poll():
         while not TOGGLES.empty():
@@ -629,6 +671,7 @@ def main():
                     phone_buy(note)
                     continue
                 pair = chart_symbols(note)
+                record_mobile(note)
                 # a PC-button tap on an older signal must not count as one of today's
                 if pair and note.get("date", time.strftime("%Y-%m-%d")) == time.strftime("%Y-%m-%d"):
                     phone_signals[pair[0]] = time.strftime("%Y-%m-%d")

@@ -1,11 +1,12 @@
 """Live Desk: TradingView inside QuantLens. Top: live info. Right: signals and logs.
 Runs the extension's own chart.js, and talks to the same local bridge, so order rules are unchanged."""
-import html, json, os, sys, time, urllib.request
+import html, json, os, queue, sys, threading, time, urllib.request
 from pathlib import Path
 
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS",       # keep reading while minimised or covered
                       "--disable-background-timer-throttling --disable-renderer-backgrounding "
-                      "--disable-backgrounding-occluded-windows")
+                      "--disable-backgrounding-occluded-windows "
+                      "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist")
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut
@@ -147,22 +148,35 @@ class Desk(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.cellDoubleClicked.connect(lambda r, _: self.show_chart(self.rows[r]))
+        self.mobile_rows = []
+        self.mobile = QTableWidget(0, 4)
+        self.mobile.setHorizontalHeaderLabels(["Time", "Signals", "Note", "Match"])
+        for column, mode in enumerate(("ResizeToContents", "ResizeToContents", "Stretch", "ResizeToContents")):
+            self.mobile.horizontalHeader().setSectionResizeMode(column, getattr(QHeaderView.ResizeMode, mode))
+        self.mobile.verticalHeader().hide()
+        self.mobile.setShowGrid(False)
+        self.mobile.setAlternatingRowColors(True)
+        self.mobile.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.mobile.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.mobile.cellDoubleClicked.connect(lambda r, _: self.show_chart(
+            dict(self.mobile_rows[r], recommended_strike=self.mobile_rows[r].get("strike"),
+                 recommended_side=self.mobile_rows[r].get("side"))))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         side = QSplitter(Qt.Orientation.Vertical)
         side.addWidget(trade)
-        for title, widget in (("Signals (double-click to chart)", self.table), ("Live log", self.log)):
+        for title, widget in (("Signals (double-click to chart)", self.table), ("Mobile Signals", self.mobile), ("Live log", self.log)):
             panel, inner = box("panel")
             inner.addWidget(label(title, "title"))
             inner.addWidget(widget)
             side.addWidget(panel)
-        side.setSizes([190, 340, 270])
+        side.setSizes([200, 230, 230, 180])
 
         split = QSplitter()
         split.addWidget(self.view)
         split.addWidget(side)
         split.setStretchFactor(0, 1)
-        split.setSizes([1300, 360])
+        split.setSizes([1220, 440])
 
         foot, inner = box("bar")
         self.status, self.links = label("Waiting for QuantLens...", wrap=True), label(wrap=True)
@@ -177,7 +191,10 @@ class Desk(QWidget):
         root.addWidget(split, 1)
         root.addWidget(foot)
 
-        for every, job in ((1000, self.bridge), (3000, self.refresh)):
+        self.cache, self.outbox, self.ticks = {}, queue.Queue(), 0
+        for job in (self.fetch_fast, self.fetch_lists):   # network work never runs on the drawing thread
+            threading.Thread(target=job, daemon=True).start()
+        for every, job in ((250, self.bridge), (1000, self.refresh)):
             timer = QTimer(self)
             timer.timeout.connect(job)
             timer.start(every)
@@ -196,15 +213,60 @@ class Desk(QWidget):
     def switch(self, signal):
         self.page.runJavaScript(f"window.postMessage({{quantlens:{json.dumps(signal)}}}, location.origin)")
 
+    def refresh_mobile(self):
+        rows = (self.cache.get("mobile") or [])[:100]
+        if rows == self.mobile_rows:
+            return
+        self.mobile_rows = rows
+        self.mobile.setRowCount(len(rows))
+        for i, a in enumerate(rows):
+            try:
+                strike = f"{float(a.get('strike')):g}"
+            except (TypeError, ValueError):
+                strike = ""
+            side = str(a.get("side") or "")
+            cells = (a["at"][5:16], f"{a.get('instrument')} {strike} {side}", a.get("note") or "",
+                     f"{float(a['match']):.0f}%" if a.get("match") else "")
+            for j, value in enumerate(cells):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if j == 1 and side in ("CE", "PE"):
+                    item.setForeground(QColor(TONE["ok" if side == "CE" else "bad"]))
+                self.mobile.setItem(i, j, item)
+
+    def fetch_fast(self):
+        while True:
+            for name in ("signal", "status"):
+                try:
+                    self.cache[name] = http(BRIDGE + "/" + name)
+                except Exception:
+                    self.cache[name] = None
+            while not self.outbox.empty():
+                try:
+                    http(BRIDGE + "/buy", self.outbox.get().encode(), {"Origin": "chrome-extension://quantlens-desk"})
+                except Exception:
+                    pass
+            time.sleep(0.25)
+
+    def fetch_lists(self):
+        while True:
+            for name, job in (("live", lambda: self.api("status")), ("alerts", lambda: self.api("alerts", limit=50)),
+                              ("log", lambda: self.api("log", n=60)), ("mobile", lambda: http(BRIDGE + "/mobile"))):
+                try:
+                    self.cache[name] = job()
+                except Exception as exc:
+                    print("Desk:", name, exc)
+            time.sleep(3)
+
     def bridge(self):
         """What the Chrome extension did: new signal to the chart, BUY readings back to the app."""
-        try:
-            s = http(BRIDGE + "/signal")
-            if s and s.get("id") != self.last_id and time.time() - s["id"] < 60:
-                self.last_id = s["id"]
-                self.switch(s)
-        except Exception:
-            pass
+        s = self.cache.get("signal")
+        if s and s.get("id") != self.last_id and time.time() - s["id"] < 60:
+            self.last_id = s["id"]
+            self.switch(s)
+        self.ticks += 1
+        if self.ticks % 4:                          # status and BUY readings once a second
+            return
         self.show_status()
         self.page.runJavaScript("Date.now() - window.__qlAt < 3000 ? JSON.stringify(window.__ql) : null", self.send)
 
@@ -217,7 +279,7 @@ class Desk(QWidget):
 
     def show_status(self):
         try:
-            s = http(BRIDGE + "/status")
+            s = self.cache.get("status")
             read, db = s["reading"], s.get("db")
         except Exception:
             self.rail.setStyleSheet(f"background:{TONE['bad']}")
@@ -264,14 +326,14 @@ class Desk(QWidget):
 
     def send(self, readings):
         if readings:
-            try:
-                http(BRIDGE + "/buy", readings.encode(), {"Origin": "chrome-extension://quantlens-desk"})
-            except Exception:
-                pass
+            self.outbox.put(readings)
 
     def refresh(self):
         try:
-            s = self.api("status")
+            self.refresh_mobile()
+            s = self.cache.get("live")
+            if s is None:
+                return
             live = s.get("live") or {}
             self.live = live
             result = live.get("last_result") or {}
@@ -284,10 +346,13 @@ class Desk(QWidget):
                      "Last update": str(live.get("last_ok") or "")[-8:]}
             for name, value in shown.items():
                 self.values[name].setText(str(value if value not in (None, "") else "-"))
-            self.rows = sorted(self.api("alerts", limit=50) or [], key=lambda a: str(a.get("created_at") or ""),
+            self.rows = sorted(self.cache.get("alerts") or [], key=lambda a: str(a.get("created_at") or ""),
                                reverse=True)[:30]
-            self.table.setRowCount(len(self.rows))
-            for i, a in enumerate(self.rows):
+            changed = self.rows != getattr(self, "drawn", None)      # repaint only on change
+            self.drawn = self.rows
+            if changed:
+                self.table.setRowCount(len(self.rows))
+            for i, a in enumerate(self.rows if changed else []):
                 sim = a.get("best_similarity")
                 cells = (str(a.get("created_at") or "")[5:19].replace("T", " "),
                          f"{a.get('instrument')} {a.get('recommended_strike') or ''}", a.get("recommended_side") or "",
@@ -298,7 +363,7 @@ class Desk(QWidget):
                         item.setForeground(QColor(TONE["ok" if value == "CE" else "bad"]))
                     self.table.setItem(i, j, item)
             lines = [x if isinstance(x, str) else " ".join(map(str, x.values() if isinstance(x, dict) else x))
-                     for x in (self.api("log", n=60) or [])]
+                     for x in (self.cache.get("log") or [])]
             text = "\n".join(reversed(lines))           # newest first
             if text != self.log.toPlainText():
                 self.log.setPlainText(text)

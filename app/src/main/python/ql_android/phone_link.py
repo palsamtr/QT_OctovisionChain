@@ -8,7 +8,7 @@ import requests
 
 SERVER = "https://ntfy.sh"
 PORT = 8766
-LIMITS = {"title": 150, "body": 300, "detail": 1000, "instrument": 30, "side": 4, "strike": 20, "expiry": 20, "date": 20, "order": 400, "mac": 64}
+LIMITS = {"title": 150, "body": 300, "detail": 1000, "instrument": 30, "side": 4, "strike": 20, "expiry": 20, "date": 20, "match": 8, "note": 200, "order": 400, "mac": 64}
 STATE = {"internet": 0, "wifi": False}     # for the status bar
 MAX_AGE_S = 120                     # an older signal must not move the chart
 

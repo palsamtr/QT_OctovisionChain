@@ -688,11 +688,16 @@ class Session:
         pair = chart_symbols({"instrument": instrument, "strike": strike, "side": side, "expiry": expiry})
         return {"symbol": pair[0] if pair else None}
 
-    def send_pc(self, instrument=None, strike=None, side=None, expiry=None, date=None):
+    def send_pc(self, instrument=None, strike=None, side=None, expiry=None, date=None, alert_id=None):
         """PC button on the phone: switch the PC chart to this signal."""
         from .tv import chart_symbols
         note = {"instrument": instrument, "strike": strike, "side": side, "expiry": expiry,
                 "date": date or "", "title": f"Sent from phone: {instrument} {strike} {side}"}
+        try:                                       # match % and your note travel with the tap
+            row = next(r for r in self.engine.list_alerts(limit=500) or [] if str(r.get("alert_id")) == str(alert_id))
+            note.update(match=self._pct(row.get("best_similarity")), note=self._first_comment(row)[:200])
+        except Exception:
+            pass
         link = self._settings.get("pc_link")
         if not link:
             return {"sent": False, "reason": "Enter the PC code first: Settings, PC chart switching."}
@@ -741,6 +746,13 @@ class Session:
                 phone_link.send(link, note, self.log)
         return out
 
+    @staticmethod
+    def _pct(similarity):
+        try:
+            return round(float(similarity) * 100.0, 1)
+        except (TypeError, ValueError):
+            return None
+
     def _scan_new_alerts(self, baseline=False):
         try:
             rows = self.engine.list_alerts(limit=50) or []
@@ -782,6 +794,7 @@ class Session:
                                     "instrument": r.get("instrument"), "expiry": r.get("expiry"),
                                     "strike": r.get("recommended_strike"),
                                     "side": r.get("recommended_side") or r.get("directional_side"),
+                                    "match": self._pct(sim), "note": (cm or "")[:200],      # for the PC's Mobile Signals
                                     **self._note_flags()})
 
     # ------------------------------------------------------------------ live loop (app.py fetch_once + _run_live_analysis, unchanged order)
