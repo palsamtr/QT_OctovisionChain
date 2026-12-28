@@ -13,6 +13,8 @@ class Trade:
         self.t = self._load(self.path, None)
         self.last = {}                          # symbol -> (chart price, when)
         orders.guard, orders.on_sent = self.guard, self.start
+        if self.t and not self.t.get("live"):
+            self.clear()                        # practice trades end when the app closes
 
     @staticmethod
     def _load(path, default):
@@ -85,6 +87,9 @@ class Trade:
             elif time.time() - t["since"] > 60:
                 broker.cancel(t["order_id"])    # unfilled: stop chasing it
             return
+        price, seen = self.last.get(t["symbol"], (0, 0))
+        if not t["live"] and t["state"] == "OPEN" and time.time() - seen <= 10 and price <= t["sl"]:
+            broker.book[t["sl_id"]] = ("TRADED", t["qty"], t["sl"])      # practice stop loss
         status, filled, avg = broker.status(t["sl_id"])
         if status == "TRADED":
             pnl = round((avg - t["entry"]) * t["qty"], 2)
@@ -122,6 +127,8 @@ class Trade:
             return
         t["want_exit"], t["exit_at"] = why, time.time()
         price, seen = self.last.get(t["symbol"], (0, 0))
+        if not t["live"] and time.time() - seen > 10:
+            price, seen = t["entry"], time.time()       # practice trades can always be closed
         if time.time() - seen > 10:             # an old price could leave the position unprotected
             return self.alarm(f"Exit ({why}) NOT sent: no fresh chart price. Stop loss unchanged. Exit in Dhan.")
         try:

@@ -113,6 +113,10 @@ class Desk(QWidget):
         row.addStretch(1)
         self.mode = label("Waiting", "title")
         row.addWidget(self.mode)
+        self.lock_button = QPushButton("Chart lock")
+        self.lock_button.setToolTip("Keep the chart still while your broker shows an open trade")
+        self.lock_button.clicked.connect(self.toggle_lock)
+        row.addWidget(self.lock_button)
         reload_button = QPushButton("Reload chart (F5)")
         reload_button.clicked.connect(self.view.reload)
         row.addWidget(reload_button)
@@ -204,6 +208,13 @@ class Desk(QWidget):
         self.show_status()
         self.page.runJavaScript("Date.now() - window.__qlAt < 3000 ? JSON.stringify(window.__ql) : null", self.send)
 
+    def toggle_lock(self):
+        try:
+            http(BRIDGE + "/lock", b"", {"Origin": "chrome-extension://quantlens-desk"})
+        except Exception as exc:
+            self.banner.setText(f"Chart lock not changed: {exc}")
+            self.banner.show()
+
     def show_status(self):
         try:
             s = http(BRIDGE + "/status")
@@ -224,6 +235,7 @@ class Desk(QWidget):
                             ("Square-off", s["square_off"])):
             self.stats[name].setText(value)
         self.stats["Today's P/L"].setStyleSheet(f"color:{TONE['bad' if s['pnl'] < 0 else 'ok' if s['pnl'] > 0 else 'off']}")
+        self.lock_button.setText("Chart lock: " + ("On" if s.get("lock") else "Off"))
         chart = self.chart_loaded
         items = [dot("Reading " + ", ".join(read), "ok") if read else dot("Not reading BUY", "bad"),
                  dot("BUY watch on", "ok") if s["watching"] else dot("BUY watch off", "warn"),
@@ -241,6 +253,8 @@ class Desk(QWidget):
                  dot("Database damaged: " + ", ".join(db["bad"]), "bad") if db["bad"] else
                  dot("No database found", "warn") if not db["count"] else
                  dot(f"Databases healthy ({db['count']}, {db['mb']} MB)", "ok")]
+        if s.get("locked"):
+            items.insert(0, dot("Chart locked: open trade " + ", ".join(s.get("positions") or []), "warn"))
         gap = "&nbsp;" * 6
         self.status.setText(gap.join(items))
         self.links.setText(gap.join(links))

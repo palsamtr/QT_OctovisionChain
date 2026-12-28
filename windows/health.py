@@ -48,3 +48,21 @@ def start(home, orders, result):
                     break                                    # mode changed: check again now
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def watch_positions(orders, result):
+    """result["positions"] = option/futures symbols Dhan shows as open. Kept unchanged if a check fails."""
+    def run():
+        while True:
+            broker = orders.broker
+            if not broker.live:
+                result["positions"] = []
+            else:
+                try:
+                    result["positions"] = [str(p.get("tradingSymbol")) for p in broker._call("GET", "/positions")
+                                           if str(p.get("exchangeSegment", "")).endswith("FNO") and int(p.get("netQty") or 0)]
+                except Exception as exc:
+                    print("Position check:", exc)
+            time.sleep(5)
+
+    threading.Thread(target=run, daemon=True).start()

@@ -14,6 +14,8 @@ from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
 STATUS = {}  # what the Live Desk status bar shows
+FETCHED = {"at": 0}  # when a chart last asked for the signal
+TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
 
@@ -25,6 +27,10 @@ class Bridge(BaseHTTPRequestHandler):
         # only the browser add-on may report BUY; web pages cannot fake this Origin
         origin = self.headers.get("Origin", "")
         size = int(self.headers.get("Content-Length") or 0)
+        if self.path == "/lock" and origin.startswith(("chrome-extension://", "moz-extension://")):
+            TOGGLES.put(True)
+            self.send_response(204)
+            return self.end_headers()
         if self.path != "/buy" or not origin.startswith(("chrome-extension://", "moz-extension://")) or size > 4096:
             return self.send_error(403)
         try:
@@ -37,6 +43,8 @@ class Bridge(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/signal":
+            FETCHED["at"] = time.time()
         body = json.dumps(STATUS if self.path == "/status" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -177,8 +185,14 @@ def main():
     server._STATE["session"].pick_folder = pick_folder
 
     def handle(n):
-        if not (trade.t and hold.get()):
-            send_chart(n)
+        # A tap on the phone's PC button always switches. Only automatic alerts are held, and only for real money.
+        tapped = str(n.get("title") or "").startswith("Sent from phone")
+        if not tapped and locked():
+            alarm("Chart locked: your broker shows an open trade.")
+        elif not send_chart(n):
+            alarm("Chart not switched: this signal has no strike, side or expiry.")
+        elif time.time() - FETCHED["at"] > 5:
+            alarm("No chart is connected. Open Live Desk, or refresh the TradingView tab in Chrome.")
         popup(n)
 
     orders, windows = Orders(home), {}
@@ -251,8 +265,27 @@ def main():
     alarm_label = tk.Label(root, fg="red", wraplength=380)
     alarm_label.pack()
     trade = Trade(home, orders, alarm)
-    hold = tk.BooleanVar(value=True)
-    tk.Checkbutton(root, text="Keep chart on the open trade", variable=hold).pack()
+    lock_button = tk.Button(root, width=30)
+    lock_button.pack(pady=4)
+
+    def show_lock():
+        on = orders.cfg.get("chart_lock", True)
+        lock_button.config(text=f"Chart lock on open trades: {'ON' if on else 'OFF'}", fg="red" if on else "black")
+
+    def toggle_lock():
+        orders.cfg["chart_lock"] = not orders.cfg.get("chart_lock", True)
+        orders.save()
+        show_lock()
+
+    lock_button.config(command=toggle_lock)
+    show_lock()
+
+    def locked():
+        """Lock on, and the broker confirms an open trade (its positions, or our filled order)."""
+        if not (orders.cfg.get("chart_lock", True) and orders.broker.live):
+            return False
+        ours = bool(trade.t and trade.t["live"] and trade.t["state"] in ("OPEN", "EXITING"))
+        return ours or bool(checks.get("positions"))
     tk.Button(root, text="EXIT trade now", command=lambda: trade.exit("button")).pack()
 
     def clear_trade():
@@ -564,11 +597,13 @@ def main():
 
     checks = {}
     health.start(home, orders, checks)
+    health.watch_positions(orders, checks)
 
     def update_status():
         age = time.time() - seen["reading"]
         STATUS.update(
             reading=seen.get("symbols", []) if age < 10 else [],
+            lock=orders.cfg.get("chart_lock", True), locked=locked(), positions=checks.get("positions", []),
             watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
             trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
             pnl=trade.today_pnl(), orders=len(orders._today()), max_orders=orders.cfg["max_orders_per_day"],
@@ -579,6 +614,9 @@ def main():
             alarm=alarm_label.cget("text"))
 
     def poll():
+        while not TOGGLES.empty():
+            TOGGLES.get()
+            toggle_lock()
         try:
             watch()
             tick_trade()
