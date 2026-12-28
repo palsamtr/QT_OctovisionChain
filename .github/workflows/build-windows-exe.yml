@@ -13,7 +13,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install pyinstaller==6.11.1 requests==2.32.3 PyQt6 PyQt6-WebEngine
       - run: >
-          pyinstaller --onefile --windowed --name QuantLens
+          pyinstaller --onedir --windowed --name QuantLens
           --paths app/src/main/python --collect-submodules ql_android
           --add-data "$PWD/app/src/main/python/ql_android/web;ql_android/web"
           --add-data "$PWD/app/src/main/python/config;config"
