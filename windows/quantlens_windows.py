@@ -10,11 +10,15 @@ from orders import Orders, PracticeBroker  # noqa: E402
 from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
 import health  # noqa: E402
+import tg  # noqa: E402
 from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
 STATUS = {}  # what the Live Desk status bar shows
 FETCHED = {"at": 0}  # when a chart last asked for the signal
+COMMANDS = queue.Queue()  # actions from the desk's Controls tab
+PANEL_TOKEN = {"t": None}
+NOTICES, PENDING = [], {}  # latest signals and the BUY waiting for you
 ACCOUNT = {}  # funds, positions and orders from Dhan
 MOBILE = []  # signals received from the phone, newest first
 TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
@@ -26,6 +30,18 @@ class Bridge(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/cmd":                     # only the desk knows the token
+            if self.headers.get("X-QL-Token") != PANEL_TOKEN["t"]:
+                return self.send_error(403)
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            done, out = threading.Event(), {}
+            COMMANDS.put((body.get("name"), body.get("args") or {}, done, out))
+            done.wait(30)
+            data = json.dumps(out or {"error": "QuantLens did not answer."}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            return self.wfile.write(data)
         # only the browser add-on may report BUY; web pages cannot fake this Origin
         origin = self.headers.get("Origin", "")
         size = int(self.headers.get("Content-Length") or 0)
@@ -45,6 +61,12 @@ class Bridge(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/panel":
+            page = (Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "panel.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            return self.wfile.write(page)
         if self.path == "/signal":
             FETCHED["at"] = time.time()
         body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else ACCOUNT if self.path == "/account" else LATEST).encode()
@@ -78,6 +100,7 @@ def main():
     bridge = ThreadingHTTPServer(("127.0.0.1", 8765), Bridge)
     threading.Thread(target=bridge.serve_forever, daemon=True).start()
 
+    PANEL_TOKEN["t"] = str(token)
     root = tk.Tk()
     root.title("QuantLens running")
     from_phone = queue.Queue()
@@ -87,13 +110,20 @@ def main():
     box.insert(0, link)
     box.config(state="readonly")
     box.pack()
-    tk.Label(root, text="Keep this window open (minimise it) to receive signals.", padx=20, pady=10).pack()
+    tk.Label(root, text="Keep this window open (minimise it) to receive signals.", padx=20, pady=2).pack()
     tk.Button(root, text="Open QuantLens", command=lambda: open_window(url)).pack(pady=(0, 10))
 
     signal_window = {}
 
     def popup(n):
         """One window for all signals: newest on top, earlier ones stay below it."""
+        NOTICES.insert(0, {"time": time.strftime("%H:%M"), "title": str(n.get("title", "")),
+                           "detail": str(n.get("detail") or n.get("body", ""))})
+        del NOTICES[5:]
+        if desk_running():                          # shown in the desk instead
+            if server._STATE["session"].get_settings().get("notify_sound", True) and not play_tone():
+                root.bell()
+            return
         w = signal_window.get("w")
         if not (w and w.winfo_exists()):
             w = tk.Toplevel(root)
@@ -154,6 +184,8 @@ def main():
             return dialog(parent=root, **options) or None
         finally:
             root.attributes("-topmost", False)
+            if desk_running():
+                root.withdraw()                     # back to one window
 
     def pick_folder():
         folder = on_ui(lambda: ask(filedialog.askdirectory, title="QuantLens: choose folder"))
@@ -213,6 +245,8 @@ def main():
         rotation["at"] = time.time()            # a new signal gets its full turn
         # A tap on the phone's PC button always switches. Only automatic alerts are held, and only for real money.
         tapped = str(n.get("title") or "").startswith("Sent from phone")
+        if not tapped:
+            messenger.signal(n)
         if not tapped and locked():
             alarm("Chart locked: your broker shows an open trade.")
         elif not send_chart(n):
@@ -222,9 +256,10 @@ def main():
         popup(n)
 
     orders, windows = Orders(home), {}
+    messenger = tg.Telegram(home, lambda text: server._STATE["session"].log("WARN", text))
     watching = tk.BooleanVar(value=True)
     tk.Checkbutton(root, text="Watch for BUY", variable=watching).pack()
-    status = tk.Label(root, text="BUY watcher: waiting for TradingView", padx=20, pady=6)
+    status = tk.Label(root, text="BUY watcher: waiting for TradingView", padx=20)
     status.pack()
 
     phone_signals = {}                          # symbol -> day it arrived from the phone
@@ -249,6 +284,20 @@ def main():
     mode = tk.Label(root, text="Orders: PRACTICE")
     mode.pack()
 
+    def apply_dhan(client, token, live):
+        if live and client and token:
+            orders.broker = DhanBroker(client, token, home)        # kept in memory only
+            threading.Thread(target=orders.broker.master, daemon=True).start()
+            mode.config(text="Orders: REAL, through Dhan", fg="red")
+        else:
+            orders.broker = PracticeBroker()
+            mode.config(text="Orders: PRACTICE", fg="black")
+        checks["viewer"] = DhanBroker(client, token, home) if client and token else None
+        auto_off("order mode changed")              # never carry Auto into another mode
+        PENDING.clear()
+        for symbol in list(windows):                # old popups show the old mode
+            close_offer(symbol)
+
     def dhan_setup():
         w = tk.Toplevel(root)
         w.title("Dhan")
@@ -262,18 +311,7 @@ def main():
         tk.Checkbutton(w, text="Send REAL orders to Dhan", variable=live).pack(pady=6)
 
         def save():
-            client, token = fields[0].get().strip(), fields[1].get().strip()
-            if live.get() and client and token:
-                orders.broker = DhanBroker(client, token, home)       # kept in memory only
-                threading.Thread(target=orders.broker.master, daemon=True).start()
-                mode.config(text="Orders: REAL, through Dhan", fg="red")
-            else:
-                orders.broker = PracticeBroker()
-                mode.config(text="Orders: PRACTICE", fg="black")
-            checks["viewer"] = DhanBroker(client, token, home) if client and token else None
-            auto_off("order mode changed")                            # never carry Auto into another mode
-            for symbol in list(windows):                              # old popups show the old mode
-                close_offer(symbol)
+            apply_dhan(fields[0].get().strip(), fields[1].get().strip(), live.get())
             w.destroy()
 
         tk.Button(w, text="Apply", command=save).pack(pady=8)
@@ -283,8 +321,9 @@ def main():
     def alarm(text):
         print(text)
         alarm_label.config(text=time.strftime("%H:%M ") + text)
-        root.deiconify()
-        root.lift()
+        if not desk_running():
+            root.deiconify()
+            root.lift()
         root.bell()
 
     trade_label = tk.Label(root, padx=20)
@@ -320,7 +359,7 @@ def main():
             trade.clear()
             alarm_label.config(text="")
 
-    tk.Button(root, text="Clear (after checking Dhan)", command=clear_trade).pack(pady=(0, 8))
+    tk.Button(root, text="Clear (after checking Dhan)", command=clear_trade).pack()
     seen = {"reading": 0, "step": 0}
 
     def tick_trade(readings=()):
@@ -357,18 +396,29 @@ def main():
     every = tk.Entry(root, width=14, justify="center")
     every.insert(0, f"{orders.cfg.get('rotate_seconds', 0):.0f}")
     every.pack()
+    row = tk.Frame(root)
+    row.pack()
+    tk.Label(row, text="Daily loss limit (0 = none)").grid(row=0, column=0, padx=4)
+    tk.Label(row, text="Orders per day (0 = none)").grid(row=0, column=1, padx=4)
+    daily_box = tk.Entry(row, width=14, justify="center")
+    daily_box.insert(0, f"{orders.cfg['max_daily_loss']:.0f}")
+    daily_box.grid(row=1, column=0)
+    count_box = tk.Entry(row, width=14, justify="center")
+    count_box.insert(0, f"{orders.cfg['max_orders_per_day']}")
+    count_box.grid(row=1, column=1)
 
     def save_capital():
         try:
-            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss, every)]
-            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"], orders.cfg["rotate_seconds"] = money
+            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss, every, daily_box, count_box)]
+            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"], orders.cfg["rotate_seconds"], orders.cfg["max_daily_loss"], orders.cfg["max_orders_per_day"] = money
+            orders.cfg["max_orders_per_day"] = int(orders.cfg["max_orders_per_day"])
             orders.save()
             saved.config(text="Save (saved)")
         except ValueError:
             saved.config(text="Save (enter numbers only)")
 
     saved = tk.Button(root, text="Save", command=save_capital)
-    saved.pack(pady=(0, 8))
+    saved.pack()
 
     pins = Pin(home)
 
@@ -456,13 +506,15 @@ def main():
                                                               PYINSTALLER_RESET_ENVIRONMENT="1"))
 
     tk.Button(root, text="Open Live Desk", command=open_desk, width=20).pack(pady=4)
-    tk.Button(root, text="Test BUY", command=test_buy).pack()
-    tk.Button(root, text="Set PIN", command=set_pin).pack()
+    tools = tk.Frame(root)                          # side by side, so the window fits a laptop screen
+    tools.pack(pady=2)
+    tk.Button(tools, text="Test BUY", command=test_buy).pack(side="left", padx=4)
+    tk.Button(tools, text="Set PIN", command=set_pin).pack(side="left", padx=4)
     tk.Label(root, text="Order key (type into the phone, keep private):").pack()
     key_box = tk.Entry(root, width=36, justify="center")
     key_box.insert(0, pins.order_key)
     key_box.config(state="readonly")
-    key_box.pack(pady=(0, 8))
+    key_box.pack()
 
     auto = {"on": False}                            # never saved: off after every restart
     auto_button = tk.Button(root, text="AUTO: OFF", width=20)
@@ -474,19 +526,76 @@ def main():
             auto_button.config(text="AUTO: OFF", fg="black")
             alarm("Auto switched off: " + why)
 
+    def auto_start():
+        if not orders.cfg["trade_capital"]:
+            raise ValueError("Save a trade capital first.")
+        auto["on"] = True
+        auto_button.config(text=f"AUTO: ON ({'REAL' if orders.broker.live else 'practice'})", fg="red")
+
     def auto_toggle():
         if auto["on"]:
             return auto_off("button")
+        if no_pin.get():                            # ticked: orders go straight out, no PIN
+            try:
+                auto_start()
+            except ValueError as exc:
+                alarm(str(exc))
+            return
 
         def go(v):
             pins.check(v["pin"])
-            if not orders.cfg["trade_capital"]:
-                raise ValueError("Save a trade capital first.")
-            auto["on"] = True
-            auto_button.config(text=f"AUTO: ON ({'REAL' if orders.broker.live else 'practice'})", fg="red")
+            auto_start()
             return "Auto is on. You can close this window."
 
         form("Switch Auto on", [("pin", "4-digit PIN", "")], "Switch on", go)
+
+    def remember_no_pin():
+        orders.cfg["auto_no_pin"] = no_pin.get()
+        orders.save()
+
+    no_pin = tk.BooleanVar(value=bool(orders.cfg.get("auto_no_pin")))
+    tk.Checkbutton(root, text="Confirmed: Auto places orders directly, no PIN", variable=no_pin,
+                   command=remember_no_pin).pack()
+
+    def telegram_setup():
+        w = tk.Toplevel(root)
+        w.title("Telegram")
+        boxes = {}
+        for key, title in (("token", "Bot token (from @BotFather)"), ("chat", "Chat ID or @channel"),
+                           ("signal", "Watchlist message"), ("buy", "BUY call message")):
+            tk.Label(w, text=title).pack(padx=20)
+            if key in ("token", "chat"):
+                e = tk.Entry(w, width=52, show="*" if key == "token" else "")
+                e.insert(0, messenger.cfg[key])
+            else:
+                e = tk.Text(w, width=52, height=4)
+                e.insert("1.0", messenger.cfg[key])
+            e.pack(padx=20)
+            boxes[key] = e
+        tk.Label(w, text="You can use: " + tg.FIELDS, wraplength=400).pack()
+        on = tk.BooleanVar(value=messenger.cfg["on"])
+        tk.Checkbutton(w, text="Send messages", variable=on).pack()
+        msg = tk.Label(w, wraplength=400)
+
+        def save():
+            values = {k: (e.get("1.0", "end-1c") if isinstance(e, tk.Text) else e.get()).strip() for k, e in boxes.items()}
+            messenger.cfg.update(values, on=on.get())
+            messenger.save()
+            msg.config(text="Saved.")
+
+        def test():
+            save()
+            try:
+                messenger.post("QuantLens test message")
+                msg.config(text="Sent. Check Telegram.")
+            except RuntimeError as exc:
+                msg.config(text=str(exc))
+
+        tk.Button(w, text="Save", command=save, width=20).pack(pady=4)
+        tk.Button(w, text="Send test", command=test).pack()
+        msg.pack(pady=6)
+
+    tk.Button(tools, text="Telegram", command=telegram_setup).pack(side="left", padx=4)
 
     auto_button.config(command=auto_toggle)
 
@@ -510,19 +619,27 @@ def main():
             return
         if trade.t and trade.t["state"] == "MANUAL":
             auto_off("an order needs checking in Dhan")
-        elif orders.count_today() >= orders.cfg["max_orders_per_day"] and not trade.t:
+        elif orders.cfg["max_orders_per_day"] and orders.count_today() >= orders.cfg["max_orders_per_day"] and not trade.t:
             auto_off("daily order limit reached")
-        elif trade.today_pnl() <= -orders.cfg["max_daily_loss"]:
+        elif orders.cfg["max_daily_loss"] and trade.today_pnl() <= -orders.cfg["max_daily_loss"]:
             auto_off("daily loss limit reached")
         elif orders.broker.live and time.strftime("%H:%M") >= orders.cfg["square_off"]:
             auto_off("square-off time")
 
     def close_offer(symbol):
+        if PENDING.get("symbol") == symbol:
+            PENDING.clear()
         if symbol in windows:
             windows.pop(symbol).destroy()
 
     def offer(r):
         symbol = r["symbol"]
+        PENDING.clear()
+        PENDING.update(r)
+        if desk_running():
+            if not play_tone():
+                root.bell()
+            return
         for old in list(windows):                   # only the newest BUY window
             close_offer(old)
         w = windows[symbol] = tk.Toplevel(root)
@@ -618,6 +735,8 @@ def main():
             status.config(text="BUY watcher: reading " + ", ".join(r["symbol"].split(":")[-1] for r in readings)
                           if readings else "BUY watcher: cannot read the BUY values")
             for event, data in orders.feed(readings, listed):
+                if event == "offer" and not data.get("test"):     # replay tests never send calls
+                    messenger.call(data)
                 if event == "cancel":
                     close_offer(data)
                 elif event == "conflict":
@@ -636,6 +755,7 @@ def main():
         age = time.time() - seen["reading"]
         STATUS.update(
             reading=seen.get("symbols", []) if age < 10 else [],
+            pending=PENDING.get("buy"),
             lock=orders.cfg.get("chart_lock", True), locked=locked(), positions=checks.get("positions", []),
             watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
             trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
@@ -669,7 +789,7 @@ def main():
     def rotate():
         seconds = orders.cfg.get("rotate_seconds", 0)
         if (not seconds or time.time() - rotation["at"] < max(seconds, 5) or trade.t or locked()
-                or any(w.winfo_exists() for w in windows.values())):
+                or PENDING or any(w.winfo_exists() for w in windows.values())):
             return
         rotation["at"] = time.time()
         today = time.strftime("%Y-%m-%d")
@@ -686,6 +806,96 @@ def main():
         if pairs:
             rotation["i"] = (rotation["i"] + 1) % len(pairs)
             send_chart(list(pairs.values())[rotation["i"]])
+
+    def desk_running():
+        return bool(desk.get("process")) and desk["process"].poll() is None
+
+    limit_keys = ("trade_capital", "max_loss_per_trade", "max_daily_loss", "max_orders_per_day", "rotate_seconds")
+
+    def command(name, a):
+        """One action from the Controls tab. Same checks as the buttons here."""
+        if name == "state":
+            pending = dict(PENDING) or None
+            if pending:
+                try:
+                    pending["qty"] = max_quantity(orders.cfg["trade_capital"], pending["price"],
+                                                  contracts.contract(pending["symbol"])[2],
+                                                  orders.cfg["max_loss_per_trade"], pending["sl"])[1]
+                except Exception:
+                    pending["qty"] = 0              # lot size unknown: type it
+            return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin",)}, "auto": auto["on"],
+                    "lock": orders.cfg.get("chart_lock", True), "watch": watching.get(), "real": orders.broker.live,
+                    "trade": trade.text() if trade.t else "", "pending": pending, "notices": NOTICES,
+                    "alarm": alarm_label.cget("text"), "code": link, "key": pins.order_key,
+                    "telegram": {k: messenger.cfg[k] for k in ("chat", "signal", "buy", "on")}}
+        if name == "limits":
+            orders.cfg.update({k: max(0.0, float(a.get(k) or 0)) for k in limit_keys})
+            orders.cfg["max_orders_per_day"] = int(orders.cfg["max_orders_per_day"])
+            orders.save()
+            return "Saved."
+        if name == "auto":
+            if auto["on"]:
+                auto_off("button")
+                return "Auto off."
+            if not orders.cfg.get("auto_no_pin"):
+                pins.check(a.get("pin", ""))
+            auto_start()
+            return "Auto on."
+        if name == "nopin":
+            orders.cfg["auto_no_pin"] = bool(a.get("on"))
+            orders.save()
+            return "Saved."
+        if name == "lock":
+            toggle_lock()
+        elif name == "watch":
+            watching.set(not watching.get())
+        elif name == "exit":
+            trade.exit("button")
+            return "Exit requested. Check the trade line."
+        elif name == "clear":
+            clear_trade()
+        elif name == "dhan":
+            apply_dhan(str(a.get("client", "")).strip(), str(a.get("token", "")).strip(), bool(a.get("live")))
+            return "REAL orders on." if orders.broker.live else "Practice mode."
+        elif name == "pin":
+            pins.set(a.get("new", ""), a.get("old", ""))
+            return "PIN saved."
+        elif name == "testbuy":
+            pins.check(a.get("pin", ""))
+            return manual_buy(a, "PC")
+        elif name == "telegram":
+            messenger.cfg.update({k: str(a.get(k, "")).strip() for k in ("chat", "signal", "buy")}, on=bool(a.get("on")))
+            if str(a.get("token", "")).strip():
+                messenger.cfg["token"] = a["token"].strip()
+            messenger.save()
+            if a.get("test"):
+                messenger.post("QuantLens test message")
+                return "Sent. Check Telegram."
+            return "Saved."
+        elif name == "buy":
+            if not PENDING:
+                raise ValueError("No BUY is waiting.")
+            pins.check(a.get("pin", ""))
+            result = orders.place(PENDING["symbol"], a.get("qty") or 0, a.get("price") or 0, bool(a.get("market")))
+            PENDING.clear()
+            return result
+        elif name == "dismiss":
+            PENDING.clear()
+        else:
+            raise ValueError("Unknown action.")
+        return "Done."
+
+    def serve_commands():
+        while not COMMANDS.empty():
+            name, args, done, out = COMMANDS.get()
+            try:
+                out["ok"] = command(name, args)
+            except Exception as exc:
+                out["error"] = str(exc)
+            done.set()
+        root.after(150, serve_commands)
+
+    serve_commands()
 
     def poll():
         if desk.get("process") and desk["process"].poll() is not None:
@@ -730,7 +940,7 @@ def main():
     import importlib.util
     if getattr(sys, "frozen", False) or importlib.util.find_spec("PyQt6.QtWebEngineWidgets"):
         root.after(800, open_desk)              # one window: the desk. Controls stay minimised.
-        root.after(900, root.iconify)
+        root.after(900, root.withdraw)             # no second window
     else:
         open_window(url)
     poll()

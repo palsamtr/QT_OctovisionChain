@@ -70,3 +70,4 @@ The workflow first runs the parity check and the end-to-end smoke test; the APK 
 - One window: the desk opens at start with Chart, QuantLens and Dhan account tabs. **Controls** brings up capital, PIN, Dhan setup, Auto and rotation.
 - Rotation cycles the chart through today's signals every N seconds, and pauses for an open trade or BUY window.
 - Replay testing: tick **REPLAY TEST** in QT_AUTO on both panes. It places practice orders only.
+- Controls also sets the daily loss and order limits, Auto without PIN, and Telegram watchlist and BUY messages (`telegram.json` stays on the PC).

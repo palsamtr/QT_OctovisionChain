@@ -113,7 +113,7 @@ class Orders:
         qty, price = int(qty), float(price)
         if qty <= 0 or not 0 < price < 1e7:
             raise ValueError("Enter a quantity and a limit price.")
-        if not offer.get("test") and self.count_today() >= self.cfg["max_orders_per_day"]:
+        if not offer.get("test") and self.cfg["max_orders_per_day"] and self.count_today() >= self.cfg["max_orders_per_day"]:
             raise ValueError("Daily order limit reached.")
         if self.cfg["trade_capital"] and qty * price > self.cfg["trade_capital"] + 0.01:
             raise ValueError(f"Cost {qty * price:,.0f} is more than your trade capital.")

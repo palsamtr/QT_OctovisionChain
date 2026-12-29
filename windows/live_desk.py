@@ -136,7 +136,7 @@ class Desk(QWidget):
         self.mode = label("Waiting", "title")
         row.addWidget(self.mode)
         controls = QPushButton("Controls")
-        controls.clicked.connect(lambda: http(BRIDGE + "/show", b"", {"Origin": "chrome-extension://quantlens-desk"}))
+        controls.clicked.connect(lambda: self.column.setCurrentIndex(1))
         row.addWidget(controls)
         self.lock_button = QPushButton("Chart lock")
         self.lock_button.setToolTip("Keep the chart still while your broker shows an open trade")
@@ -165,7 +165,9 @@ class Desk(QWidget):
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Time", "Signal", "Side", "Match"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in range(4):                     # the strike must stay readable
+            self.table.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.Stretch if column == 1 else QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -198,7 +200,12 @@ class Desk(QWidget):
 
         split = QSplitter()
         split.addWidget(self.view)
-        split.addWidget(side)
+        panel = QWebEngineView()                    # Controls, inside this window; the chart stays visible
+        panel.setUrl(QUrl(f"{BRIDGE}/panel#{token}"))
+        self.column, self.pending = QTabWidget(), None
+        self.column.addTab(side, "Live")
+        self.column.addTab(panel, "Controls")
+        split.addWidget(self.column)
         split.setStretchFactor(0, 1)
         split.setSizes([1220, 440])
 
@@ -325,13 +332,16 @@ class Desk(QWidget):
         self.mode.setStyleSheet(f"color:{TONE[tone]}")
         self.open_trade.setText(s["trade"] or "No open trade")
         self.open_trade.setStyleSheet(f"color:{TONE['bad' if s['manual'] else 'warn' if s['trade'] else 'off']}")
-        for name, value in (("Today's P/L", f"{s['pnl']:,.0f}"), ("Orders", f"{s['orders']} of {s['max_orders']}"),
-                            ("Capital", f"{s['capital']:,.0f}"), ("Daily stop", f"{s['daily']:,.0f}"),
+        for name, value in (("Today's P/L", f"{s['pnl']:,.0f}"), ("Orders", f"{s['orders']} of {s['max_orders'] or 'no limit'}"),
+                            ("Capital", f"{s['capital']:,.0f}"), ("Daily stop", f"{s['daily']:,.0f}" if s["daily"] else "No limit"),
                             ("Max loss per trade", f"{s['max_loss']:,.0f}" if s["max_loss"] else "No limit"),
                             ("Square-off", s["square_off"])):
             self.stats[name].setText(value)
         self.stats["Today's P/L"].setStyleSheet(f"color:{TONE['bad' if s['pnl'] < 0 else 'ok' if s['pnl'] > 0 else 'off']}")
         self.lock_button.setText("Chart lock: " + ("On" if s.get("lock") else "Off"))
+        if s.get("pending") and s["pending"] != self.pending:
+            self.column.setCurrentIndex(1)          # a BUY is waiting: show it
+        self.pending = s.get("pending")
         chart = self.chart_loaded
         items = [dot("Reading " + ", ".join(read), "ok") if read else dot("Not reading BUY", "bad"),
                  dot("BUY watch on", "ok") if s["watching"] else dot("BUY watch off", "warn"),
@@ -391,7 +401,7 @@ class Desk(QWidget):
                 self.table.setRowCount(len(self.rows))
             for i, a in enumerate(self.rows if changed else []):
                 sim = a.get("best_similarity")
-                cells = (str(a.get("created_at") or "")[5:19].replace("T", " "),
+                cells = (str(a.get("created_at") or "")[5:16].replace("T", " "),
                          f"{a.get('instrument')} {a.get('recommended_strike') or ''}", a.get("recommended_side") or "",
                          f"{100 * float(sim):.0f}%" if sim is not None else "")
                 for j, value in enumerate(cells):

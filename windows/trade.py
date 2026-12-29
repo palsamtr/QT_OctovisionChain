@@ -44,7 +44,7 @@ class Trade:
             return "A trade is already open."
         if price > offer["price"] * (1 + cfg["max_price_gap_pct"] / 100):
             return f"Limit is more than {cfg['max_price_gap_pct']}% above the script's entry."
-        if self.today_pnl() <= -cfg["max_daily_loss"]:
+        if cfg["max_daily_loss"] and self.today_pnl() <= -cfg["max_daily_loss"]:
             return "Daily loss limit reached."
         if self.orders.broker.live and time.strftime("%H:%M") >= cfg["square_off"]:
             return "It is past the square-off time."

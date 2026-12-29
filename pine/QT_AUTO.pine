@@ -826,30 +826,31 @@ if barstate.islast
         table.cell(trTb, 5, lastRow, str.tostring(total, format.mintick), text_color = total >= 0 ? color.green : color.red, text_size = size.small)
 
 // ── QuantLens BUY box and values (reads the trade list only; changes no calculation)
-qlHist = input.bool(false, "REPLAY TEST (practice orders only)", group = "QuantLens")
+qlHist = input.bool(false, "REPLAY TEST (works only in Replay or after market)", group = "QuantLens")
+bool qlTest = qlHist and barstate.islast and timenow - time > 900000   // never sticks on a live chart
 var table qlBox = table.new(position.top_right, 1, 1)
 qlPrev = time[1]
 bool qlFresh = barstate.islast and trIn.size() > 0 and na(trOut.last()) and trIn.last() >= qlPrev and str.format_time(trIn.last(), "yyyyMMdd", syminfo.timezone) == str.format_time(timenow, "yyyyMMdd", syminfo.timezone) and timenow - trIn.last() <= 3000 * timeframe.in_seconds()   // a replayed candle is never a live BUY
 string qlTail = str.match(syminfo.ticker, "[CP][0-9]+$")
 float qlCode = qlTail == "" ? 0 : str.tonumber(str.substring(qlTail, 1)) * 10 + (str.startswith(qlTail, "C") ? 1 : 2)
-bool qlOn = qlFresh or (qlHist and barstate.islast and trIn.size() > 0)   // test keeps the last entry
+bool qlOn = qlFresh or (qlTest and barstate.islast and trIn.size() > 0)   // test keeps the last entry
 float qlBuy = qlOn ? dayofmonth(trIn.last()) * 10000 + hour(trIn.last()) * 100 + minute(trIn.last()) : 0
-plot(qlHist ? 0 : qlCode, "QL code", display = qlShow, format = format.price, precision = 2)
-plot(qlHist ? qlCode : 0, "QL tcode", display = qlShow, format = format.price, precision = 2)   // old add-ons ignore test entries
+plot(qlTest ? 0 : qlCode, "QL code", display = qlShow, format = format.price, precision = 2)
+plot(qlTest ? qlCode : 0, "QL tcode", display = qlShow, format = format.price, precision = 2)   // old add-ons ignore test entries
 plot(qlBuy, "QL buy", display = qlShow, format = format.price, precision = 2)
 plot(qlOn ? trEnt.last() : 0, "QL price", display = qlShow, format = format.price, precision = 2)
 plot(qlOn ? trSl.last() : 0, "QL sl", display = qlShow, format = format.price, precision = 2)
-plot(qlHist ? 1 : 0, "QL test", display = qlShow, format = format.price, precision = 2)
+plot(qlTest ? 1 : 0, "QL test", display = qlShow, format = format.price, precision = 2)
 // SELL: whenever YOUR rules fill trOut for the last trade, the app exits it
 bool qlSold = barstate.islast and trIn.size() > 0 and not na(trOut.last())
 float qlSell = qlSold ? dayofmonth(trIn.last()) * 10000 + hour(trIn.last()) * 100 + minute(trIn.last()) : 0
 plot(qlSell, "QL sell", display = qlShow, format = format.price, precision = 2)
 plot(close, "QL last", display = qlShow, format = format.price, precision = 2)
 if barstate.islast
-    if qlHist and trIn.size() > 0
+    if qlTest and trIn.size() > 0
         string qlState = na(trOut.last()) ? "OPEN" : "SL HIT"
         table.cell(qlBox, 0, 0, "TEST BUY " + str.format_time(trIn.last(), "dd-MM HH:mm", syminfo.timezone) + "\nPrice " + str.tostring(trEnt.last(), format.mintick) + "\nSL " + str.tostring(trSl.last(), format.mintick) + "\n" + qlState, bgcolor = color.yellow, text_color = color.black, text_size = size.large)
-    else if qlHist
+    else if qlTest
         table.cell(qlBox, 0, 0, "TEST: no entries", bgcolor = color.yellow, text_color = color.black, text_size = size.large)
     else
         table.cell(qlBox, 0, 0, qlFresh ? "BUY" : "WAIT", bgcolor = qlFresh ? color.lime : color.gray, text_color = color.black, text_size = size.large)
