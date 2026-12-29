@@ -80,7 +80,7 @@ class Trade:
         for r in readings:
             if r.get("last", 0) > 0:
                 self.last[r["symbol"]] = (r["last"], time.time())
-            if self.t and r["symbol"] == self.t["symbol"] and r.get("sell") == self.t["id"]:
+            if self.t and r["symbol"] == self.t["symbol"] and r.get("sell") == abs(self.t["id"]):
                 sell = True
         self._drop_practice()
         t, broker = self.t, self.orders.broker

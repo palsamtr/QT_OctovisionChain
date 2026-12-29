@@ -66,3 +66,21 @@ def watch_positions(orders, result):
             time.sleep(5)
 
     threading.Thread(target=run, daemon=True).start()
+
+
+def watch_account(orders, result):
+    """Read-only funds, positions and orders for the desk, every 10 seconds."""
+    def run():
+        while True:
+            broker = result.get("viewer") or (orders.broker if orders.broker.live else None)
+            if not broker:
+                result.pop("account", None)
+            else:
+                try:
+                    result["account"] = {name: broker._call("GET", path) for name, path in
+                                         (("funds", "/fundlimit"), ("positions", "/positions"), ("orders", "/orders"))}
+                except Exception as exc:
+                    result["account"] = {"error": str(exc)[:200]}
+            time.sleep(10)
+
+    threading.Thread(target=run, daemon=True).start()

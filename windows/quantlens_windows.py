@@ -15,6 +15,7 @@ from dhan import DhanBroker, max_quantity  # noqa: E402
 LATEST = {}  # newest chart request, read by the browser add-on
 STATUS = {}  # what the Live Desk status bar shows
 FETCHED = {"at": 0}  # when a chart last asked for the signal
+ACCOUNT = {}  # funds, positions and orders from Dhan
 MOBILE = []  # signals received from the phone, newest first
 TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
@@ -28,15 +29,15 @@ class Bridge(BaseHTTPRequestHandler):
         # only the browser add-on may report BUY; web pages cannot fake this Origin
         origin = self.headers.get("Origin", "")
         size = int(self.headers.get("Content-Length") or 0)
-        if self.path == "/lock" and origin.startswith(("chrome-extension://", "moz-extension://")):
-            TOGGLES.put(True)
+        if self.path in ("/lock", "/show") and origin.startswith(("chrome-extension://", "moz-extension://")):
+            TOGGLES.put(self.path)
             self.send_response(204)
             return self.end_headers()
         if self.path != "/buy" or not origin.startswith(("chrome-extension://", "moz-extension://")) or size > 4096:
             return self.send_error(403)
         try:
             READINGS.put([{"symbol": str(r["symbol"]), "buy": float(r["buy"]), "price": float(r["price"]),
-                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0),
+                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0), "test": float(r.get("test") or 0),
                            "last": float(r.get("last") or 0)} for r in json.loads(self.rfile.read(size))])
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
@@ -46,7 +47,7 @@ class Bridge(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/signal":
             FETCHED["at"] = time.time()
-        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else LATEST).encode()
+        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else ACCOUNT if self.path == "/account" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -147,6 +148,7 @@ def main():
         return out.get("value")
 
     def ask(dialog, **options):
+        root.deiconify()                            # a picker owned by a minimised window stays hidden
         root.attributes("-topmost", True)
         try:
             return dialog(parent=root, **options) or None
@@ -208,6 +210,7 @@ def main():
     server._STATE["session"].pick_folder = pick_folder
 
     def handle(n):
+        rotation["at"] = time.time()            # a new signal gets its full turn
         # A tap on the phone's PC button always switches. Only automatic alerts are held, and only for real money.
         tapped = str(n.get("title") or "").startswith("Sent from phone")
         if not tapped and locked():
@@ -267,6 +270,7 @@ def main():
             else:
                 orders.broker = PracticeBroker()
                 mode.config(text="Orders: PRACTICE", fg="black")
+            checks["viewer"] = DhanBroker(client, token, home) if client and token else None
             auto_off("order mode changed")                            # never carry Auto into another mode
             for symbol in list(windows):                              # old popups show the old mode
                 close_offer(symbol)
@@ -349,11 +353,15 @@ def main():
     max_loss = tk.Entry(root, width=14, justify="center")
     max_loss.insert(0, f"{orders.cfg['max_loss_per_trade']:.0f}")
     max_loss.pack()
+    tk.Label(root, text="Rotate chart through today's signals, seconds (0 = off):").pack()
+    every = tk.Entry(root, width=14, justify="center")
+    every.insert(0, f"{orders.cfg.get('rotate_seconds', 0):.0f}")
+    every.pack()
 
     def save_capital():
         try:
-            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss)]
-            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"] = money
+            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss, every)]
+            orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"], orders.cfg["rotate_seconds"] = money
             orders.save()
             saved.config(text="Save (saved)")
         except ValueError:
@@ -622,6 +630,7 @@ def main():
     checks = {}
     health.start(home, orders, checks)
     health.watch_positions(orders, checks)
+    health.watch_account(orders, checks)
 
     def update_status():
         age = time.time() - seen["reading"]
@@ -655,14 +664,46 @@ def main():
         del MOBILE[200:]
         mobile_file.write_text(json.dumps(MOBILE), encoding="utf-8")
 
+    rotation = {"at": time.time(), "i": -1}
+
+    def rotate():
+        seconds = orders.cfg.get("rotate_seconds", 0)
+        if (not seconds or time.time() - rotation["at"] < max(seconds, 5) or trade.t or locked()
+                or any(w.winfo_exists() for w in windows.values())):
+            return
+        rotation["at"] = time.time()
+        today = time.strftime("%Y-%m-%d")
+        try:
+            rows = server._STATE["session"].signals(date_from=today, date_to=today, limit=500)["rows"]
+        except Exception as exc:
+            print("Rotation:", exc)
+            rows = []
+        pairs = {}
+        for row in list(rows) + [m for m in MOBILE if str(m.get("at", "")).startswith(today)]:
+            pair = chart_symbols(row)
+            if pair:
+                pairs.setdefault(pair[0], row)
+        if pairs:
+            rotation["i"] = (rotation["i"] + 1) % len(pairs)
+            send_chart(list(pairs.values())[rotation["i"]])
+
     def poll():
+        if desk.get("process") and desk["process"].poll() is not None:
+            desk.pop("process")
+            root.deiconify()                        # desk closed: QuantLens and Auto are still running
         while not TOGGLES.empty():
-            TOGGLES.get()
-            toggle_lock()
+            if TOGGLES.get() == "/show":
+                root.deiconify()
+                root.lift()
+            else:
+                toggle_lock()
         try:
             watch()
             tick_trade()
             auto_check()
+            rotate()
+            ACCOUNT.clear()
+            ACCOUNT.update(checks.get("account") or {})
             update_status()
             while not from_phone.empty():
                 note = from_phone.get()
@@ -686,7 +727,12 @@ def main():
         root.after(8000, lambda: handle({"title": "TEST: NIFTY 25550 CE", "detail": "Demo data only.",
                                          "instrument": "NIFTY", "side": "CE", "strike": 25550,
                                          "expiry": "2026-12-29"}))
-    open_window(url)
+    import importlib.util
+    if getattr(sys, "frozen", False) or importlib.util.find_spec("PyQt6.QtWebEngineWidgets"):
+        root.after(800, open_desk)              # one window: the desk. Controls stay minimised.
+        root.after(900, root.iconify)
+    else:
+        open_window(url)
     poll()
     serve_dialogs()
     root.mainloop()

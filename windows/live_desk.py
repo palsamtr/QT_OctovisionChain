@@ -10,7 +10,7 @@ os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS",       # keep reading while m
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSplitter,
+from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -51,6 +51,8 @@ QPlainTextEdit { font-size:12px; color:#B9C8DA; }
 QSplitter::handle { background:#121C2B; width:6px; height:6px; }
 QScrollBar:vertical { background:transparent; width:8px; } QScrollBar::handle { background:#2C3E55; border-radius:4px; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; }
+QTabWidget::pane { border:none; } QTabBar::tab { padding:6px 18px; color:#8CA0B8; border:none; }
+QTabBar::tab:selected { color:#E6EDF5; border-bottom:2px solid #2BB6A3; }
 """
 
 
@@ -71,6 +73,25 @@ def label(text="", name="", wrap=False):
     w.setObjectName(name)
     w.setWordWrap(wrap)
     return w
+
+
+def account_text(a):
+    if not a:
+        return ("Open Controls, then Dhan setup, and enter your client ID and token to see your account.\n"
+                "Leave 'Send REAL orders' unticked to view it without trading.")
+    if a.get("error"):
+        return "Dhan: " + a["error"]
+    funds, positions, orders = a.get("funds") or {}, a.get("positions") or [], a.get("orders") or []
+    booked = sum(float(p.get("realizedProfit") or 0) for p in positions)
+    running = sum(float(p.get("unrealizedProfit") or 0) for p in positions)
+    lines = [f"Capital available {funds.get('availabelBalance', '-')}    used {funds.get('utilizedAmount', '-')}",
+             f"P&L today: booked {booked:,.2f}    open {running:,.2f}", "", "POSITIONS (symbol, net qty, buy avg, open P&L)"]
+    lines += [f"{str(p.get('tradingSymbol')):<34}{p.get('netQty', 0):>7}{p.get('buyAvg', 0):>11}{p.get('unrealizedProfit', 0):>12}"
+              for p in positions] or ["none"]
+    lines += ["", "ORDERS (time, side, symbol, qty, price, status)"]
+    lines += [f"{str(o.get('createTime'))[11:19]:<10}{str(o.get('transactionType')):<6}{str(o.get('tradingSymbol')):<34}"
+              f"{o.get('quantity', 0):>7}{o.get('price', 0):>11}  {o.get('orderStatus')}" for o in orders] or ["none"]
+    return "\n".join(lines)
 
 
 class Desk(QWidget):
@@ -114,6 +135,9 @@ class Desk(QWidget):
         row.addStretch(1)
         self.mode = label("Waiting", "title")
         row.addWidget(self.mode)
+        controls = QPushButton("Controls")
+        controls.clicked.connect(lambda: http(BRIDGE + "/show", b"", {"Origin": "chrome-extension://quantlens-desk"}))
+        row.addWidget(controls)
         self.lock_button = QPushButton("Chart lock")
         self.lock_button.setToolTip("Keep the chart still while your broker shows an open trade")
         self.lock_button.clicked.connect(self.toggle_lock)
@@ -188,7 +212,16 @@ class Desk(QWidget):
         root.addWidget(self.rail)
         root.addWidget(head)
         root.addWidget(self.banner)
-        root.addWidget(split, 1)
+        web = QWebEngineView()                      # the full QuantLens app, inside this window
+        web.page().profile().downloadRequested.connect(lambda item: item.accept())
+        web.setUrl(QUrl(f"http://127.0.0.1:{port}/?t={token}"))
+        self.account = QPlainTextEdit(account_text(None))
+        self.account.setReadOnly(True)
+        self.account.setStyleSheet("font-family:Consolas,monospace")
+        tabs = QTabWidget()
+        for widget, title in ((split, "Chart"), (web, "QuantLens"), (self.account, "Dhan account")):
+            tabs.addTab(widget, title)
+        root.addWidget(tabs, 1)
         root.addWidget(foot)
 
         self.cache, self.outbox, self.ticks = {}, queue.Queue(), 0
@@ -251,7 +284,8 @@ class Desk(QWidget):
     def fetch_lists(self):
         while True:
             for name, job in (("live", lambda: self.api("status")), ("alerts", lambda: self.api("alerts", limit=50)),
-                              ("log", lambda: self.api("log", n=60)), ("mobile", lambda: http(BRIDGE + "/mobile"))):
+                              ("log", lambda: self.api("log", n=60)), ("mobile", lambda: http(BRIDGE + "/mobile")),
+                              ("account", lambda: http(BRIDGE + "/account"))):
                 try:
                     self.cache[name] = job()
                 except Exception as exc:
@@ -331,6 +365,9 @@ class Desk(QWidget):
     def refresh(self):
         try:
             self.refresh_mobile()
+            text = account_text(self.cache.get("account"))
+            if text != self.account.toPlainText():
+                self.account.setPlainText(text)
             s = self.cache.get("live")
             if s is None:
                 return

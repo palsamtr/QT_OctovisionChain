@@ -67,3 +67,6 @@ The workflow first runs the parity check and the end-to-end smoke test; the APK 
 - TradingView script: `pine/QT_AUTO.pine`.
 - Orders start in practice mode. Dhan client ID, token, PIN and phone keys are stored in `%LOCALAPPDATA%\QuantLens` or in memory, never in this repository.
 - A banner on the chart confirms each switch, or says that it did not happen.
+- One window: the desk opens at start with Chart, QuantLens and Dhan account tabs. **Controls** brings up capital, PIN, Dhan setup, Auto and rotation.
+- Rotation cycles the chart through today's signals every N seconds, and pauses for an open trade or BUY window.
+- Replay testing: tick **REPLAY TEST** in QT_AUTO on both panes. It places practice orders only.
