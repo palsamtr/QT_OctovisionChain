@@ -18,6 +18,7 @@ jobs:
           --add-data "$PWD/app/src/main/python/ql_android/web;ql_android/web"
           --add-data "$PWD/app/src/main/python/config;config"
           --add-data "$PWD/windows/extension;extension"
+          --add-data "$PWD/windows/panel.html;."
           --paths windows --hidden-import live_desk
           windows/quantlens_windows.py
       - run: Copy-Item -Recurse windows/extension dist/extension
