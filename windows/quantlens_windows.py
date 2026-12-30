@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python"))
 from ql_android import phone_link, server  # noqa: E402
 from ql_android.tv import chart_symbols  # noqa: E402
-from orders import Orders, PracticeBroker  # noqa: E402
+from orders import Orders, PracticeBroker, number  # noqa: E402
 from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
 import health  # noqa: E402
@@ -53,7 +53,7 @@ class Bridge(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             READINGS.put([{"symbol": str(r["symbol"]), "buy": float(r["buy"]), "price": float(r["price"]),
-                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0), "test": float(r.get("test") or 0),
+                           "sl": float(r["sl"]), "sell": float(r.get("sell") or 0), "test": float(r.get("test") or 0), "clock": float(r.get("clock") or 0),
                            "last": float(r.get("last") or 0)} for r in json.loads(self.rfile.read(size))])
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
@@ -409,7 +409,7 @@ def main():
 
     def save_capital():
         try:
-            money = [max(0.0, float(e.get().replace(",", "") or 0)) for e in (capital, max_loss, every, daily_box, count_box)]
+            money = [max(0.0, number(e.get() or 0, "the limit")) for e in (capital, max_loss, every, daily_box, count_box)]
             orders.cfg["trade_capital"], orders.cfg["max_loss_per_trade"], orders.cfg["rotate_seconds"], orders.cfg["max_daily_loss"], orders.cfg["max_orders_per_day"] = money
             orders.cfg["max_orders_per_day"] = int(orders.cfg["max_orders_per_day"])
             orders.save()
@@ -453,7 +453,8 @@ def main():
     def manual_buy(v, source):
         """A test or manual BUY. Same limits and log as a script BUY; the PIN is already checked."""
         pair = chart_symbols(v)
-        price, sl, lots = float(v["price"]), float(v["sl"]), int(v["lots"])
+        price, sl = number(v.get("price"), "the limit price"), number(v.get("sl"), "the stop loss")
+        lots = int(number(v.get("lots"), "the number of lots"))
         if not pair or not 0 < sl < price or lots < 1:
             raise ValueError("Check strike, expiry, price, stop loss and lots.")
         symbol = pair[0]
@@ -606,7 +607,8 @@ def main():
             last, when = trade.last.get(symbol, (0, 0))
             if time.time() - when <= 10 and last <= r["sl"]:
                 raise ValueError("Price is already at or below the stop loss.")
-            lots, qty = max_quantity(orders.cfg["trade_capital"], price, contracts.contract(symbol)[2],
+            lots, qty = max_quantity(orders.cfg["trade_capital"], price,
+                                     contracts.lot(symbol) if r.get("test") else contracts.contract(symbol)[2],
                                      orders.cfg["max_loss_per_trade"], r["sl"])
             if not lots:
                 raise ValueError("One lot is above your capital or max loss per trade.")
@@ -737,7 +739,9 @@ def main():
             for event, data in orders.feed(readings, listed):
                 if event == "offer" and not data.get("test"):     # replay tests never send calls
                     messenger.call(data)
-                if event == "cancel":
+                if event == "blocked":
+                    alarm("Replay BUY not sent: REAL orders are on. Switch to practice to simulate.")
+                elif event == "cancel":
                     close_offer(data)
                 elif event == "conflict":
                     status.config(text="BUY on both panes: no order offered")
@@ -819,7 +823,7 @@ def main():
             if pending:
                 try:
                     pending["qty"] = max_quantity(orders.cfg["trade_capital"], pending["price"],
-                                                  contracts.contract(pending["symbol"])[2],
+                                                  (contracts.lot if pending.get("test") else lambda s: contracts.contract(s)[2])(pending["symbol"]),
                                                   orders.cfg["max_loss_per_trade"], pending["sl"])[1]
                 except Exception:
                     pending["qty"] = 0              # lot size unknown: type it
@@ -829,7 +833,7 @@ def main():
                     "alarm": alarm_label.cget("text"), "code": link, "key": pins.order_key,
                     "telegram": {k: messenger.cfg[k] for k in ("chat", "signal", "buy", "on")}}
         if name == "limits":
-            orders.cfg.update({k: max(0.0, float(a.get(k) or 0)) for k in limit_keys})
+            orders.cfg.update({k: max(0.0, number(a.get(k) or 0, k.replace("_", " "))) for k in limit_keys})
             orders.cfg["max_orders_per_day"] = int(orders.cfg["max_orders_per_day"])
             orders.save()
             return "Saved."

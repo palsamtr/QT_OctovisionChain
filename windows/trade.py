@@ -36,10 +36,15 @@ class Trade:
         if self.t and not self.t["live"] and self.orders.broker.live:
             self.clear()
 
+    def _cutoff(self):
+        return int(self.orders.cfg["square_off"].replace(":", ""))
+
     def guard(self, price, offer):
         """Reason a new buy must not be sent, or None."""
         cfg = self.orders.cfg
         self._drop_practice()
+        if offer.get("test") and offer.get("clock", 0) >= self._cutoff():
+            return "It is past the square-off time on the Replay clock."
         if self.t:
             return "A trade is already open."
         if price > offer["price"] * (1 + cfg["max_price_gap_pct"] / 100):
@@ -54,7 +59,7 @@ class Trade:
             return
         self.t = {"state": "BUYING", "id": offer["buy"], "symbol": offer["symbol"], "sl": offer["sl"],
                   "qty": qty, "order_id": order_id, "order": order, "since": time.time(),
-                  "live": self.orders.broker.live}
+                  "live": self.orders.broker.live, "sim": bool(offer.get("test"))}
         if order_id == "?":
             self._manual("The buy may or may not have reached Dhan.")
         self._save()
@@ -80,7 +85,8 @@ class Trade:
         for r in readings:
             if r.get("last", 0) > 0:
                 self.last[r["symbol"]] = (r["last"], time.time())
-            if self.t and r["symbol"] == self.t["symbol"] and r.get("sell") == abs(self.t["id"]):
+            late = self.t and self.t.get("sim") and r.get("clock", 0) >= self._cutoff()      # replay clock
+            if self.t and r["symbol"] == self.t["symbol"] and (r.get("sell") == abs(self.t["id"]) or late):
                 sell = True
         self._drop_practice()
         t, broker = self.t, self.orders.broker

@@ -66,6 +66,18 @@ class DhanBroker:
         _found[str(path), symbol] = exch, found[0], int(float(found[0]["LOT_SIZE"]))
         return _found[str(path), symbol]
 
+    def lot(self, symbol):
+        """Lot size. An expired strike (Replay) uses the lot size of the same underlying."""
+        try:
+            return self.contract(symbol)[2]
+        except ValueError:
+            m = re.search(r":([A-Z&_\-]+?)\d{6}[CP]", symbol)
+            with open(self.master(), newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    if m and row.get("UNDERLYING_SYMBOL") == m.group(1) and row.get("OPTION_TYPE") in ("CE", "PE"):
+                        return int(float(row["LOT_SIZE"]))
+            raise
+
     def prepare(self, symbol, qty, price, market=False):
         """Everything that can fail safely, before anything is sent."""
         exch, row, lot = self.contract(symbol)

@@ -5,6 +5,15 @@ from pathlib import Path
 ARM, CANCEL = 3, 3          # readings in a row without BUY before arming / cancelling
 
 
+def number(value, name):
+    """A typed number: commas and the rupee sign are fine; a blank or a word gets a clear message."""
+    text = str("" if value is None else value).replace(",", "").replace("\u20b9", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError(f"Enter {name} as a number." if text else f"Enter {name}.") from None
+
+
 class PracticeBroker:
     """Records what would be sent. Replace with a real broker adapter once the broker is chosen."""
     name = "PRACTICE (no real order)"
@@ -59,7 +68,9 @@ class Orders:
         for s, r in now.items():
             if r.get("test"):
                 before, self.tested[s] = self.tested.get(s), r["buy"]
-                if before is not None and r["buy"] not in (0, before) and not self.broker.live:
+                if before is not None and r["buy"] not in (0, before) and self.broker.live:
+                    out.append(("blocked", s))
+                elif before is not None and r["buy"] not in (0, before):
                     self.open[s] = dict(r, buy=-r["buy"])
                     out.append(("offer", self.open[s]))
                 continue
@@ -110,7 +121,7 @@ class Orders:
             raise ValueError("This BUY is no longer active.")
         if offer["buy"] > 0 and time.time() - self.seen.get(symbol, 0) > 10:     # manual buys are negative
             raise ValueError("The chart no longer shows this BUY, so it cannot be checked. Nothing was sent.")
-        qty, price = int(qty), float(price)
+        qty, price = int(number(qty, "the quantity")), number(price, "the limit price")
         if qty <= 0 or not 0 < price < 1e7:
             raise ValueError("Enter a quantity and a limit price.")
         if not offer.get("test") and self.cfg["max_orders_per_day"] and self.count_today() >= self.cfg["max_orders_per_day"]:

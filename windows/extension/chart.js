@@ -30,7 +30,7 @@ setInterval(() => {
       const tail = (code % 10 === 1 ? "C" : "P") + Math.floor(code / 10);
       const symbol = symbols.find(s => code > 0 && s.endsWith(tail));
       const r = { symbol, buy: num("QL buy"), price: num("QL price"), sl: num("QL sl"),
-        sell: num("QL sell") || 0, last: num("QL last") || 0, test: num("QL test") || 0 };
+        sell: num("QL sell") || 0, last: num("QL last") || 0, test: num("QL test") || 0, clock: num("QL clock") || 0 };
       if (symbol && [r.buy, r.price, r.sl].every(Number.isFinite)) readings.push(r);
     }
     window.postMessage({ quantlensReadings: readings }, location.origin);
