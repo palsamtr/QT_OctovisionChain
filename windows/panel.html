@@ -9,10 +9,11 @@ input[type=checkbox]{width:auto}button{background:#24344A;color:inherit;border:1
 <div id="msg" hidden></div>
 <section id="buy" hidden style="border:2px solid #2BB6A3"><h3 id="bt"></h3>Quantity<input id="b_qty">Limit price<input id="b_price">
 <label><input type="checkbox" id="b_market"> Market order</label><input id="b_pin" type="password" placeholder="4-digit PIN">
-<button class="go" data-c="buy" data-p="b_">Buy</button><button data-c="dismiss">Dismiss</button></section>
+<div id="binfo"></div><button class="go" id="bgo" data-c="buy" data-p="b_" style="width:100%;font-size:16px;padding:10px">Buy</button><button data-c="dismiss">Dismiss</button></section>
 <section><h3 id="mode">Orders</h3><div id="trade"></div><button data-c="exit">EXIT trade now</button><button data-c="clear">Clear (after checking Dhan)</button></section>
 <section><h3>Auto</h3><input id="a_pin" type="password" placeholder="4-digit PIN"><button id="auto" data-c="auto" data-p="a_">Auto</button>
 <div><label><input type="checkbox" id="nopin"> Confirmed: Auto places orders directly, no PIN</label></div>
+<div><label><input type="checkbox" id="onetap"> One-tap BUY, no PIN</label><input id="o_pin" type="password" placeholder="PIN to switch one-tap on"></div>
 <button id="lock" data-c="lock"></button><button id="watch" data-c="watch"></button></section>
 <details open><summary>Limits (0 = no limit)</summary>Trade capital<input id="l_trade_capital">Max loss per trade<input id="l_max_loss_per_trade">
 Daily loss limit<input id="l_max_daily_loss">Orders per day<input id="l_max_orders_per_day">Rotate signals every N seconds (0 = off)<input id="l_rotate_seconds">
@@ -37,15 +38,22 @@ document.querySelectorAll('button[data-c]').forEach(b=>b.onclick=async()=>{const
  try{const r=await send(b.dataset.c,a);say(r.error||r.ok,!!r.error)}catch(e){say(e.message,1)}
  b.disabled=false;document.querySelectorAll('input[type=password][id$=pin],#p_old,#p_new').forEach(e=>e.value='')});
 $('nopin').onchange=e=>send('nopin',{on:e.target.checked});
+let offer=null;
+function info(){if(!offer)return;const q=+$('b_qty').value,p=+$('b_price').value;
+ $('binfo').textContent=q>0?`Cost ${(q*p).toLocaleString('en-IN')}, loss at stop ${Math.round(q*Math.max(p-offer.sl,0)).toLocaleString('en-IN')} before slippage and charges`:'Quantity not filled: check trade capital, max loss and lot size.';
+ $('bgo').textContent=q>0?`BUY ${q} @ ${$('b_market').checked?'market':p}`:'Buy'}
+for(const id of['b_qty','b_price','b_market'])$(id).oninput=info;
+$('onetap').onchange=async e=>{const r=await send('onetap',{on:e.target.checked,pin:$('o_pin').value});$('o_pin').value='';say(r.error||r.ok,!!r.error)};
 async function tick(){try{const s=(await send('state')).ok;
  if(!loaded){loaded=true;for(const[k,v]of Object.entries(s.cfg))if($('l_'+k))$('l_'+k).value=v;
   for(const k of['chat','signal','buy'])$('g_'+k).value=s.telegram[k];$('g_on').checked=s.telegram.on;$('code').value=s.code;$('key').value=s.key}
- $('nopin').checked=s.cfg.auto_no_pin;$('a_pin').hidden=s.cfg.auto_no_pin||s.auto;
+ $('nopin').checked=s.cfg.auto_no_pin;$('onetap').checked=!!s.cfg.one_tap;$('o_pin').hidden=!!s.cfg.one_tap;$('b_pin').hidden=!!s.cfg.one_tap;$('a_pin').hidden=s.cfg.auto_no_pin||s.auto;
  $('auto').textContent=s.auto?'AUTO: ON (press to stop)':'AUTO: OFF';$('auto').style.background=s.auto?'#c62828':'';
  $('mode').textContent=s.real?'REAL orders':'Practice orders';$('trade').textContent=(s.trade||'No open trade')+(s.alarm?' — '+s.alarm:'');
  $('lock').textContent='Chart lock: '+(s.lock?'on':'off');$('watch').textContent='Watch for BUY: '+(s.watch?'on':'off');
  const p=s.pending;$('buy').hidden=!p;if(p){const id=p.symbol+p.buy;$('bt').textContent=(p.test?'REPLAY ':'')+`BUY ${p.symbol.split(':').pop()} @ ${p.price}, SL ${p.sl}`;
   if(id!==shown){shown=id;$('b_qty').value=p.qty||'';$('b_price').value=p.price;$('b_market').checked=false}}
+ offer=p;info();
  $('notes').replaceChildren(...s.notices.map(n=>{const d=document.createElement('div');d.textContent=n.time+'  '+n.title;d.title=n.detail;return d}))}catch(e){}
  setTimeout(tick,1000)}
 tick();

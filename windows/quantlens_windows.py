@@ -829,7 +829,7 @@ def main():
                                                   orders.cfg["max_loss_per_trade"], pending["sl"])[1]
                 except Exception:
                     pending["qty"] = 0              # lot size unknown: type it
-            return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin",)}, "auto": auto["on"],
+            return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin", "one_tap")}, "auto": auto["on"],
                     "lock": orders.cfg.get("chart_lock", True), "watch": watching.get(), "real": orders.broker.live,
                     "trade": trade.text() if trade.t else "", "pending": pending, "notices": NOTICES,
                     "alarm": alarm_label.cget("text"), "code": link, "key": pins.order_key,
@@ -851,6 +851,12 @@ def main():
             orders.cfg["auto_no_pin"] = bool(a.get("on"))
             orders.save()
             return "Saved."
+        if name == "onetap":                        # switching it on needs the PIN once
+            if a.get("on"):
+                pins.check(a.get("pin", ""))
+            orders.cfg["one_tap"] = bool(a.get("on"))
+            orders.save()
+            return "One-tap BUY is on." if a.get("on") else "One-tap BUY is off."
         if name == "lock":
             toggle_lock()
         elif name == "watch":
@@ -881,7 +887,8 @@ def main():
         elif name == "buy":
             if not PENDING:
                 raise ValueError("No BUY is waiting.")
-            pins.check(a.get("pin", ""))
+            if not orders.cfg.get("one_tap"):
+                pins.check(a.get("pin", ""))
             result = orders.place(PENDING["symbol"], a.get("qty") or 0, a.get("price") or 0, bool(a.get("market")))
             PENDING.clear()
             return result
