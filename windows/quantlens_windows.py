@@ -887,6 +887,8 @@ def main():
         elif name == "buy":
             if not PENDING:
                 raise ValueError("No BUY is waiting.")
+            if "symbol" in a and (a["symbol"], a.get("id")) != (PENDING["symbol"], PENDING["buy"]):
+                raise ValueError("The BUY changed before your tap. Nothing was sent.")
             if not orders.cfg.get("one_tap"):
                 pins.check(a.get("pin", ""))
             result = orders.place(PENDING["symbol"], a.get("qty") or 0, a.get("price") or 0, bool(a.get("market")))

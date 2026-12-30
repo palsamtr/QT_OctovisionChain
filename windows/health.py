@@ -79,8 +79,9 @@ def watch_account(orders, result):
                 try:
                     result["account"] = {name: broker._call("GET", path) for name, path in
                                          (("funds", "/fundlimit"), ("positions", "/positions"), ("orders", "/orders"))}
+                    result["account"]["at"] = time.strftime("%H:%M:%S")
                 except Exception as exc:
-                    result["account"] = {"error": str(exc)[:200]}
+                    result["account"] = {"error": str(exc)[:200], "at": time.strftime("%H:%M:%S")}
             time.sleep(10)
 
     threading.Thread(target=run, daemon=True).start()
