@@ -16,6 +16,7 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineS
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 from ql_android.tv import chart_symbols
+from watchlist import signal_date, today
 
 BRIDGE = "http://127.0.0.1:8765"
 CATCH = """window.addEventListener('message', e => {
@@ -187,16 +188,31 @@ class Desk(QWidget):
         self.mobile.cellDoubleClicked.connect(lambda r, _: self.show_chart(
             dict(self.mobile_rows[r], recommended_strike=self.mobile_rows[r].get("strike"),
                  recommended_side=self.mobile_rows[r].get("side"))))
+        self.watch_rows, self.notice = [], ("", 0)
+        self.watch = QTableWidget(0, 5)
+        self.watch.setHorizontalHeaderLabels(["Date", "Time", "Script", "From", "Match"])
+        for column in range(5):
+            self.watch.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.Stretch if column == 2 else QHeaderView.ResizeMode.ResizeToContents)
+        self.watch.verticalHeader().hide()
+        self.watch.setShowGrid(False)
+        self.watch.setAlternatingRowColors(True)
+        self.watch.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.watch.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.watch.cellDoubleClicked.connect(lambda r, _: self.show_chart(
+            dict(self.watch_rows[r], recommended_strike=self.watch_rows[r].get("strike"),
+                 recommended_side=self.watch_rows[r].get("side"))))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         side = QSplitter(Qt.Orientation.Vertical)
         side.addWidget(trade)
-        for title, widget in (("Signals (double-click to chart)", self.table), ("Mobile Signals", self.mobile), ("Live log", self.log)):
+        for title, widget in (("Signals (double-click to chart)", self.table), ("Mobile Signals", self.mobile),
+                              ("Watchlist (today's rows switch the chart)", self.watch), ("Live log", self.log)):
             panel, inner = box("panel")
             inner.addWidget(label(title, "title"))
             inner.addWidget(widget)
             side.addWidget(panel)
-        side.setSizes([200, 230, 230, 180])
+        side.setSizes([200, 200, 200, 240, 100])
 
         split = QSplitter()
         split.addWidget(self.view)
@@ -245,6 +261,9 @@ class Desk(QWidget):
                     {"X-QL-Token": self.token, "Content-Type": "application/json"})
 
     def show_chart(self, row):
+        if signal_date(row) != today():
+            self.notice = (f"Chart not switched: this signal is from {signal_date(row)}, not today.", time.time())
+            return
         pair = chart_symbols({"instrument": row.get("instrument"), "strike": row.get("recommended_strike"),
                               "side": row.get("recommended_side"), "expiry": row.get("expiry")})
         if pair:
@@ -274,6 +293,30 @@ class Desk(QWidget):
                     item.setForeground(QColor(TONE["ok" if side == "CE" else "bad"]))
                 self.mobile.setItem(i, j, item)
 
+    def refresh_watch(self):
+        rows = self.cache.get("watch") or []
+        state = (today(), rows)                     # redraw at midnight too
+        if state == getattr(self, "watch_drawn", None):
+            return
+        self.watch_drawn, self.watch_rows = state, rows
+        self.watch.setRowCount(len(rows))
+        for i, a in enumerate(rows):
+            try:
+                strike = f"{float(a.get('strike')):g}"
+            except (TypeError, ValueError):
+                strike = ""
+            side = str(a.get("side") or "").upper()
+            cells = (a["date"][5:], a["time"][:5], f"{a.get('instrument')} {strike} {side}", a["source"],
+                     f"{float(a['match']):.0f}%" if a.get("match") else "")
+            for j, value in enumerate(cells):
+                item = QTableWidgetItem(value)
+                item.setToolTip(f"{value}  (expiry {a.get('expiry')})")
+                if a["date"] != today():
+                    item.setForeground(QColor(TONE["off"]))
+                elif j == 2 and side in ("CE", "PE"):
+                    item.setForeground(QColor(TONE["ok" if side == "CE" else "bad"]))
+                self.watch.setItem(i, j, item)
+
     def fetch_fast(self):
         while True:
             for name in ("signal", "status"):
@@ -292,6 +335,7 @@ class Desk(QWidget):
         while True:
             for name, job in (("live", lambda: self.api("status")), ("alerts", lambda: self.api("alerts", limit=50)),
                               ("log", lambda: self.api("log", n=60)), ("mobile", lambda: http(BRIDGE + "/mobile")),
+                              ("watch", lambda: http(BRIDGE + "/watch")),
                               ("account", lambda: http(BRIDGE + "/account"))):
                 try:
                     self.cache[name] = job()
@@ -364,7 +408,7 @@ class Desk(QWidget):
         gap = "&nbsp;" * 6
         self.status.setText(gap.join(items))
         self.links.setText(gap.join(links))
-        alert = s["alarm"] or self.live.get("last_error") or ""
+        alert = (self.notice[0] if time.time() - self.notice[1] < 6 else "") or s["alarm"] or self.live.get("last_error") or ""
         self.banner.setText(alert)
         self.banner.setVisible(bool(alert))
 
@@ -375,6 +419,7 @@ class Desk(QWidget):
     def refresh(self):
         try:
             self.refresh_mobile()
+            self.refresh_watch()
             text = account_text(self.cache.get("account"))
             if text != self.account.toPlainText():
                 self.account.setPlainText(text)

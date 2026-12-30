@@ -11,6 +11,7 @@ from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
 import health  # noqa: E402
 import tg  # noqa: E402
+import watchlist  # noqa: E402
 from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
@@ -21,6 +22,7 @@ PANEL_TOKEN = {"t": None}
 NOTICES, PENDING = [], {}  # latest signals and the BUY waiting for you
 ACCOUNT = {}  # funds, positions and orders from Dhan
 MOBILE = []  # signals received from the phone, newest first
+WATCH = []  # unique scripts per date, from PC and phone signals
 TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
@@ -69,7 +71,7 @@ class Bridge(BaseHTTPRequestHandler):
             return self.wfile.write(page)
         if self.path == "/signal":
             FETCHED["at"] = time.time()
-        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else ACCOUNT if self.path == "/account" else LATEST).encode()
+        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else WATCH if self.path == "/watch" else ACCOUNT if self.path == "/account" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -784,11 +786,21 @@ def main():
             "at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "instrument": n.get("instrument"), "strike": n.get("strike"), "side": n.get("side"), "expiry": n.get("expiry"),
             "note": n.get("note") or (body.split("\n")[0][6:] if body.startswith("Note: ") else ""),
-            "match": n.get("match") or ""})
-        del MOBILE[200:]
+            "match": n.get("match") or "", "date": n.get("date") or time.strftime("%Y-%m-%d")})
+        del MOBILE[5000:]                           # the watchlist shows all dates
         mobile_file.write_text(json.dumps(MOBILE), encoding="utf-8")
 
-    rotation = {"at": time.time(), "i": -1}
+    rotation = {"at": time.time(), "last": None}
+
+    def keep_watchlist():                           # off the window's thread: it reads every stored signal
+        while True:
+            try:
+                WATCH[:] = watchlist.build(server._STATE["session"]._all_signals(), list(MOBILE))
+            except Exception as exc:
+                print("Watchlist:", exc)
+            time.sleep(5)
+
+    threading.Thread(target=keep_watchlist, daemon=True).start()
 
     def rotate():
         seconds = orders.cfg.get("rotate_seconds", 0)
@@ -796,20 +808,10 @@ def main():
                 or PENDING or any(w.winfo_exists() for w in windows.values())):
             return
         rotation["at"] = time.time()
-        today = time.strftime("%Y-%m-%d")
-        try:
-            rows = server._STATE["session"].signals(date_from=today, date_to=today, limit=500)["rows"]
-        except Exception as exc:
-            print("Rotation:", exc)
-            rows = []
-        pairs = {}
-        for row in list(rows) + [m for m in MOBILE if str(m.get("at", "")).startswith(today)]:
-            pair = chart_symbols(row)
-            if pair:
-                pairs.setdefault(pair[0], row)
-        if pairs:
-            rotation["i"] = (rotation["i"] + 1) % len(pairs)
-            send_chart(list(pairs.values())[rotation["i"]])
+        row = watchlist.next_today(list(WATCH), rotation["last"])
+        if row:
+            rotation["last"] = row["symbol"]
+            send_chart(row)
 
     def desk_running():
         return bool(desk.get("process")) and desk["process"].poll() is None
