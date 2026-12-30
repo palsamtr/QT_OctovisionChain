@@ -20,6 +20,9 @@ Daily loss limit<input id="l_max_daily_loss">Orders per day<input id="l_max_orde
 <button class="go" data-c="limits" data-p="l_">Save</button></details>
 <details><summary>Dhan setup</summary><input id="d_client" placeholder="Client ID"><input id="d_token" type="password" placeholder="Access token (new every day)">
 <label><input type="checkbox" id="d_live"> Send REAL orders</label><br><button data-c="dhan" data-p="d_">Apply</button></details>
+<details><summary>Export CE + PE data (Dhan)</summary><input id="x_instrument" value="NIFTY" placeholder="Instrument"><input id="x_strike" placeholder="Strike, e.g. 25200">
+<label>Expiry <input id="x_expiry" type="date"></label><label>From <input id="x_start" type="date"></label><label>To <input id="x_end" type="date"></label>
+<label>Minutes <select id="x_interval"><option>1</option><option>5</option><option>15</option><option>25</option><option>60</option></select></label><br><button class="go" data-c="export" data-p="x_">Export CE + PE</button><div id="xstatus"></div></details>
 <details><summary>Set PIN</summary><input id="p_old" type="password" placeholder="Current PIN (if set)"><input id="p_new" type="password" placeholder="New 4-digit PIN"><button data-c="pin" data-p="p_">Save PIN</button></details>
 <details><summary>Test BUY</summary><input id="t_instrument" value="NIFTY"><input id="t_strike" placeholder="Strike"><input id="t_side" value="CE"><input id="t_expiry" placeholder="Expiry YYYY-MM-DD">
 <input id="t_price" placeholder="Limit price"><input id="t_sl" placeholder="Stop loss"><input id="t_lots" value="1"><input id="t_pin" type="password" placeholder="4-digit PIN"><button data-c="testbuy" data-p="t_">Execute</button></details>
@@ -53,7 +56,7 @@ async function tick(){try{const s=(await send('state')).ok;
  $('lock').textContent='Chart lock: '+(s.lock?'on':'off');$('watch').textContent='Watch for BUY: '+(s.watch?'on':'off');
  const p=s.pending;$('buy').hidden=!p;if(p){const id=p.symbol+p.buy;$('bt').textContent=(p.test?'REPLAY ':'')+`BUY ${p.symbol.split(':').pop()} @ ${p.price}, SL ${p.sl}`;
   if(id!==shown){shown=id;$('b_qty').value=p.qty||'';$('b_price').value=p.price;$('b_market').checked=false}}
- offer=p;info();
+ offer=p;info();$('xstatus').textContent=s.export||'';
  $('notes').replaceChildren(...s.notices.map(n=>{const d=document.createElement('div');d.textContent=n.time+'  '+n.title;d.title=n.detail;return d}))}catch(e){}
  setTimeout(tick,1000)}
 tick();

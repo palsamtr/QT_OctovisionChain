@@ -10,6 +10,7 @@ from orders import Orders, PracticeBroker, number  # noqa: E402
 from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
 import health  # noqa: E402
+import export_data  # noqa: E402
 import tg  # noqa: E402
 import watchlist  # noqa: E402
 from dhan import DhanBroker, max_quantity  # noqa: E402
@@ -818,6 +819,17 @@ def main():
 
     limit_keys = ("trade_capital", "max_loss_per_trade", "max_daily_loss", "max_orders_per_day", "rotate_seconds")
 
+    exporting = {"text": "", "busy": False}
+
+    def run_export(broker, a):                      # off the window's thread: it downloads
+        try:
+            exporting["text"] = export_data.export(
+                broker, a.get("instrument", ""), a.get("strike", ""), a.get("expiry", ""), a.get("start", ""),
+                a.get("end", ""), a.get("interval", "1"), Path.home() / "Documents" / "QuantLens exports")
+        except Exception as exc:
+            exporting["text"] = f"Export failed: {exc}"
+        exporting["busy"] = False
+
     def command(name, a):
         """One action from the Controls tab. Same checks as the buttons here."""
         if name == "state":
@@ -832,7 +844,7 @@ def main():
             return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin", "one_tap")}, "auto": auto["on"],
                     "lock": orders.cfg.get("chart_lock", True), "watch": watching.get(), "real": orders.broker.live,
                     "trade": trade.text() if trade.t else "", "pending": pending, "notices": NOTICES,
-                    "alarm": alarm_label.cget("text"), "code": link, "key": pins.order_key,
+                    "alarm": alarm_label.cget("text"), "export": exporting["text"], "code": link, "key": pins.order_key,
                     "telegram": {k: messenger.cfg[k] for k in ("chat", "signal", "buy", "on")}}
         if name == "limits":
             orders.cfg.update({k: max(0.0, number(a.get(k) or 0, k.replace("_", " "))) for k in limit_keys})
@@ -851,6 +863,15 @@ def main():
             orders.cfg["auto_no_pin"] = bool(a.get("on"))
             orders.save()
             return "Saved."
+        if name == "export":
+            broker = checks.get("viewer") or (orders.broker if orders.broker.live else None)
+            if not broker:
+                raise ValueError("Enter your Client ID and token in Dhan setup first.")
+            if exporting["busy"]:
+                raise ValueError("An export is already running.")
+            exporting.update(busy=True, text="Downloading from Dhan...")
+            threading.Thread(target=run_export, args=(broker, dict(a)), daemon=True).start()
+            return "Export started."
         if name == "onetap":                        # switching it on needs the PIN once
             if a.get("on"):
                 pins.check(a.get("pin", ""))
