@@ -638,10 +638,6 @@ def main():
         symbol = r["symbol"]
         PENDING.clear()
         PENDING.update(r)
-        if desk_running():
-            if not play_tone():
-                root.bell()
-            return
         for old in list(windows):                   # only the newest BUY window
             close_offer(old)
         w = windows[symbol] = tk.Toplevel(root)
@@ -707,21 +703,14 @@ def main():
             fields[0].bind("<KeyRelease>", describe)
         calculate()
 
-        tk.Label(w, text="4-digit PIN").pack()
-        pin_entry = tk.Entry(w, show="*", justify="center", width=8)
-        pin_entry.pack()
-
         def buy():
             try:
-                code = pin_entry.get()
-                pin_entry.delete(0, "end")
-                pins.check(code)
                 msg.config(text=orders.place(symbol, fields[0].get(), fields[1].get(), market.get()))
                 button.config(state="disabled")
             except Exception as exc:
                 msg.config(text=str(exc))
 
-        button = tk.Button(w, text="Buy", command=buy, width=20)
+        button = tk.Button(w, text="BUY (one click)", command=buy, width=20, font=("Segoe UI", 13, "bold"))
         button.pack()
         tk.Button(w, text="Close", command=w.destroy).pack(pady=6)
         if not play_tone():

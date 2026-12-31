@@ -94,6 +94,24 @@ def account_text(a):
     return "\n".join(lines)
 
 
+def allow_popups(page, profile, open_windows):
+    """Broker logins (Dhan) open in a new window. Without this, Qt drops it and TradingView reports a cancelled login."""
+    def open_popup(request):
+        view = QWebEngineView()
+        popup = QWebEnginePage(profile, view)     # same profile: same cookies as the chart
+        view.setPage(popup)
+        allow_popups(popup, profile, open_windows)
+        request.openIn(popup)                     # keeps window.opener, so the login can report back
+        popup.windowCloseRequested.connect(view.close)
+        view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        view.destroyed.connect(lambda: open_windows.discard(view))
+        popup.titleChanged.connect(view.setWindowTitle)
+        open_windows.add(view)
+        view.resize(520, 720)
+        view.show()
+    page.newWindowRequested.connect(open_popup)
+
+
 class Desk(QWidget):
     def __init__(self, port, token):
         super().__init__()
@@ -109,9 +127,13 @@ class Desk(QWidget):
         script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
         script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
         profile.scripts().insert(script)
+        profile.setHttpUserAgent(" ".join(part for part in profile.httpUserAgent().split()
+                                          if not part.startswith("QtWebEngine/")))   # some logins refuse embedded browsers
         self.view = QWebEngineView()
         self.page = QWebEnginePage(profile, self.view)
         self.view.setPage(self.page)
+        self.popups = set()
+        allow_popups(self.page, profile, self.popups)
         self.chart_loaded = None
         self.view.loadFinished.connect(lambda ok: setattr(self, "chart_loaded", ok))
         self.view.setUrl(QUrl(os.environ.get("QL_CHART_URL", "https://www.tradingview.com/chart/")))
