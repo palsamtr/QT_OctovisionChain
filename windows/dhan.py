@@ -126,10 +126,10 @@ class DhanBroker:
             raise RuntimeError("rejected")
         return reply["orderId"]
 
-    def exit(self, order_id, order, qty, price):
+    def exit(self, order_id, order, qty, price, market=False):
         self._call("PUT", f"/orders/{order_id}", json={
-            "dhanClientId": self.client_id, "orderId": order_id, "orderType": "LIMIT", "quantity": qty,
-            "price": tick(price), "triggerPrice": 0, "validity": "DAY"})
+            "dhanClientId": self.client_id, "orderId": order_id, "orderType": "MARKET" if market else "LIMIT",
+            "quantity": qty, "price": 0 if market else tick(price), "triggerPrice": 0, "validity": "DAY"})
 
 
 def tick(price):

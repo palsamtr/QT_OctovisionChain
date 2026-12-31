@@ -51,7 +51,7 @@ class Trade:
             return f"Limit is more than {cfg['max_price_gap_pct']}% above the script's entry."
         if cfg["max_daily_loss"] and self.today_pnl() <= -cfg["max_daily_loss"]:
             return "Daily loss limit reached."
-        if self.orders.broker.live and time.strftime("%H:%M") >= cfg["square_off"]:
+        if self.orders.broker.live and not offer.get("test") and time.strftime("%H:%M") >= cfg["square_off"]:
             return "It is past the square-off time."
 
     def start(self, offer, qty, order_id, message, order):
@@ -119,7 +119,7 @@ class Trade:
             return self._manual(f"The sell order is {status.lower()}.")
         if sell:
             t["want_exit"] = "script exit"
-        if t["live"] and time.strftime("%H:%M") >= self.orders.cfg["square_off"]:
+        if t["live"] and self.orders.cfg["square_off"] <= time.strftime("%H:%M") < "15:30":
             t["want_exit"] = "square-off time"
         if t.get("want_exit") and time.time() - t.get("exit_at", 0) > 15:
             if t["state"] == "EXITING":
@@ -144,12 +144,15 @@ class Trade:
             return
         t["want_exit"], t["exit_at"] = why, time.time()
         price, seen = self.last.get(t["symbol"], (0, 0))
+        market = bool(t["live"] and t.get("sim"))       # a replay price means nothing to the real market
+        if market:
+            seen = time.time()
         if not t["live"] and time.time() - seen > 10:
             price, seen = t["entry"], time.time()       # practice trades can always be closed
         if time.time() - seen > 10:             # an old price could leave the position unprotected
             return self.alarm(f"Exit ({why}) NOT sent: no fresh chart price. Stop loss unchanged. Exit in Dhan.")
         try:
-            self.orders.broker.exit(t["sl_id"], t["order"], t["qty"], price * 0.97)
+            self.orders.broker.exit(t["sl_id"], t["order"], t["qty"], price * 0.97, **({"market": True} if market else {}))
             t["state"] = "EXITING"
         except Exception as exc:
             self.alarm(f"Exit ({why}) failed: {exc}. Check Dhan.")

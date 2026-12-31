@@ -10,9 +10,7 @@ from orders import Orders, PracticeBroker, number  # noqa: E402
 from trade import Trade  # noqa: E402
 from pin import Pin  # noqa: E402
 import health  # noqa: E402
-import export_data  # noqa: E402
 import tg  # noqa: E402
-import watchlist  # noqa: E402
 from dhan import DhanBroker, max_quantity  # noqa: E402
 
 LATEST = {}  # newest chart request, read by the browser add-on
@@ -23,7 +21,6 @@ PANEL_TOKEN = {"t": None}
 NOTICES, PENDING = [], {}  # latest signals and the BUY waiting for you
 ACCOUNT = {}  # funds, positions and orders from Dhan
 MOBILE = []  # signals received from the phone, newest first
-WATCH = []  # unique scripts per date, from PC and phone signals
 TOGGLES = queue.Queue()  # chart lock switch pressed in the Live Desk
 READINGS = queue.Queue()  # BUY values sent back by the browser add-on
 
@@ -72,7 +69,7 @@ class Bridge(BaseHTTPRequestHandler):
             return self.wfile.write(page)
         if self.path == "/signal":
             FETCHED["at"] = time.time()
-        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else WATCH if self.path == "/watch" else ACCOUNT if self.path == "/account" else LATEST).encode()
+        body = json.dumps(STATUS if self.path == "/status" else MOBILE if self.path == "/mobile" else ACCOUNT if self.path == "/account" else LATEST).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -462,7 +459,7 @@ def main():
             raise ValueError("Check strike, expiry, price, stop loss and lots.")
         symbol = pair[0]
         qty = lots * contracts.contract(symbol)[2]
-        orders.open[symbol] = {"symbol": symbol, "price": price, "sl": sl, "buy": -time.time()}
+        orders.open[symbol] = {"symbol": symbol, "price": price, "sl": sl, "buy": -time.time(), "test": orders.simulation}
         try:
             result = orders.place(symbol, qty, price, bool(v.get("market")))
         finally:
@@ -743,7 +740,7 @@ def main():
                 if event == "offer" and not data.get("test"):     # replay tests never send calls
                     messenger.call(data)
                 if event == "blocked":
-                    alarm("Replay BUY not sent: REAL orders are on. Switch to practice to simulate.")
+                    alarm("Replay BUY ignored: tick Simulation in Controls to act on it.")
                 elif event == "cancel":
                     close_offer(data)
                 elif event == "conflict":
@@ -763,6 +760,7 @@ def main():
         STATUS.update(
             reading=seen.get("symbols", []) if age < 10 else [],
             pending=PENDING.get("buy"),
+            sim=orders.simulation,
             lock=orders.cfg.get("chart_lock", True), locked=locked(), positions=checks.get("positions", []),
             watching=watching.get(), auto=auto["on"], real=orders.broker.live, pin=pins.is_set(),
             trade=trade.text() if trade.t else "", manual=bool(trade.t and trade.t["state"] == "MANUAL"),
@@ -787,21 +785,11 @@ def main():
             "at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "instrument": n.get("instrument"), "strike": n.get("strike"), "side": n.get("side"), "expiry": n.get("expiry"),
             "note": n.get("note") or (body.split("\n")[0][6:] if body.startswith("Note: ") else ""),
-            "match": n.get("match") or "", "date": n.get("date") or time.strftime("%Y-%m-%d")})
-        del MOBILE[5000:]                           # the watchlist shows all dates
+            "match": n.get("match") or ""})
+        del MOBILE[200:]
         mobile_file.write_text(json.dumps(MOBILE), encoding="utf-8")
 
-    rotation = {"at": time.time(), "last": None}
-
-    def keep_watchlist():                           # off the window's thread: it reads every stored signal
-        while True:
-            try:
-                WATCH[:] = watchlist.build(server._STATE["session"]._all_signals(), list(MOBILE))
-            except Exception as exc:
-                print("Watchlist:", exc)
-            time.sleep(5)
-
-    threading.Thread(target=keep_watchlist, daemon=True).start()
+    rotation = {"at": time.time(), "i": -1}
 
     def rotate():
         seconds = orders.cfg.get("rotate_seconds", 0)
@@ -809,26 +797,25 @@ def main():
                 or PENDING or any(w.winfo_exists() for w in windows.values())):
             return
         rotation["at"] = time.time()
-        row = watchlist.next_today(list(WATCH), rotation["last"])
-        if row:
-            rotation["last"] = row["symbol"]
-            send_chart(row)
+        today = time.strftime("%Y-%m-%d")
+        try:
+            rows = server._STATE["session"].signals(date_from=today, date_to=today, limit=500)["rows"]
+        except Exception as exc:
+            print("Rotation:", exc)
+            rows = []
+        pairs = {}
+        for row in list(rows) + [m for m in MOBILE if str(m.get("at", "")).startswith(today)]:
+            pair = chart_symbols(row)
+            if pair:
+                pairs.setdefault(pair[0], row)
+        if pairs:
+            rotation["i"] = (rotation["i"] + 1) % len(pairs)
+            send_chart(list(pairs.values())[rotation["i"]])
 
     def desk_running():
         return bool(desk.get("process")) and desk["process"].poll() is None
 
     limit_keys = ("trade_capital", "max_loss_per_trade", "max_daily_loss", "max_orders_per_day", "rotate_seconds")
-
-    exporting = {"text": "", "busy": False}
-
-    def run_export(broker, a):                      # off the window's thread: it downloads
-        try:
-            exporting["text"] = export_data.export(
-                broker, a.get("instrument", ""), a.get("strike", ""), a.get("expiry", ""), a.get("start", ""),
-                a.get("end", ""), a.get("interval", "1"), Path.home() / "Documents" / "QuantLens exports")
-        except Exception as exc:
-            exporting["text"] = f"Export failed: {exc}"
-        exporting["busy"] = False
 
     def command(name, a):
         """One action from the Controls tab. Same checks as the buttons here."""
@@ -841,10 +828,10 @@ def main():
                                                   orders.cfg["max_loss_per_trade"], pending["sl"])[1]
                 except Exception:
                     pending["qty"] = 0              # lot size unknown: type it
-            return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin", "one_tap")}, "auto": auto["on"],
-                    "lock": orders.cfg.get("chart_lock", True), "watch": watching.get(), "real": orders.broker.live,
+            return {"cfg": {k: orders.cfg.get(k, 0) for k in limit_keys + ("auto_no_pin",)}, "auto": auto["on"],
+                    "lock": orders.cfg.get("chart_lock", True), "watch": watching.get(), "real": orders.broker.live, "simulation": orders.simulation,
                     "trade": trade.text() if trade.t else "", "pending": pending, "notices": NOTICES,
-                    "alarm": alarm_label.cget("text"), "export": exporting["text"], "code": link, "key": pins.order_key,
+                    "alarm": alarm_label.cget("text"), "code": link, "key": pins.order_key,
                     "telegram": {k: messenger.cfg[k] for k in ("chat", "signal", "buy", "on")}}
         if name == "limits":
             orders.cfg.update({k: max(0.0, number(a.get(k) or 0, k.replace("_", " "))) for k in limit_keys})
@@ -863,21 +850,6 @@ def main():
             orders.cfg["auto_no_pin"] = bool(a.get("on"))
             orders.save()
             return "Saved."
-        if name == "export":
-            broker = checks.get("viewer") or (orders.broker if orders.broker.live else None)
-            if not broker:
-                raise ValueError("Enter your Client ID and token in Dhan setup first.")
-            if exporting["busy"]:
-                raise ValueError("An export is already running.")
-            exporting.update(busy=True, text="Downloading from Dhan...")
-            threading.Thread(target=run_export, args=(broker, dict(a)), daemon=True).start()
-            return "Export started."
-        if name == "onetap":                        # switching it on needs the PIN once
-            if a.get("on"):
-                pins.check(a.get("pin", ""))
-            orders.cfg["one_tap"] = bool(a.get("on"))
-            orders.save()
-            return "One-tap BUY is on." if a.get("on") else "One-tap BUY is off."
         if name == "lock":
             toggle_lock()
         elif name == "watch":
@@ -888,8 +860,22 @@ def main():
         elif name == "clear":
             clear_trade()
         elif name == "dhan":
-            apply_dhan(str(a.get("client", "")).strip(), str(a.get("token", "")).strip(), bool(a.get("live")))
-            return "REAL orders on." if orders.broker.live else "Practice mode."
+            client, token = str(a.get("client", "")).strip(), str(a.get("token", "")).strip()
+            if not client or not token:
+                raise ValueError("Enter your Dhan client ID and token.")
+            apply_dhan(client, token, orders.broker.live)
+            return "Dhan login saved until you close the app."
+        elif name == "broker":
+            login = checks.get("viewer")
+            if a.get("on") and not login:
+                raise ValueError("Apply Dhan setup first (client ID and token).")
+            apply_dhan(login.client_id if login else "", login.headers["access-token"] if login else "", bool(a.get("on")))
+            return "Broker ON: orders go to Dhan." if orders.broker.live else "Broker off: orders are only recorded."
+        elif name == "simulation":
+            orders.simulation = bool(a.get("on"))
+            auto_off("simulation changed")
+            PENDING.clear()
+            return "Simulation on." if orders.simulation else "Simulation off."
         elif name == "pin":
             pins.set(a.get("new", ""), a.get("old", ""))
             return "PIN saved."
@@ -908,10 +894,7 @@ def main():
         elif name == "buy":
             if not PENDING:
                 raise ValueError("No BUY is waiting.")
-            if "symbol" in a and (a["symbol"], a.get("id")) != (PENDING["symbol"], PENDING["buy"]):
-                raise ValueError("The BUY changed before your tap. Nothing was sent.")
-            if not orders.cfg.get("one_tap"):
-                pins.check(a.get("pin", ""))
+            pins.check(a.get("pin", ""))
             result = orders.place(PENDING["symbol"], a.get("qty") or 0, a.get("price") or 0, bool(a.get("market")))
             PENDING.clear()
             return result

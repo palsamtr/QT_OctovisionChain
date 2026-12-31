@@ -49,6 +49,7 @@ class Orders:
         self.broker = broker or PracticeBroker()
         self.zeros, self.used, self.open = {}, set(), {}
         self.tested = {}                        # replay testing: symbol -> last entry id seen
+        self.simulation = False                 # act on Replay BUYs; off at every start
         self.seen = {}                          # symbol -> when the chart last showed BUY
         self.guard = lambda price, offer: None
         self.on_sent = lambda *a: None
@@ -68,7 +69,7 @@ class Orders:
         for s, r in now.items():
             if r.get("test"):
                 before, self.tested[s] = self.tested.get(s), r["buy"]
-                if before is not None and r["buy"] not in (0, before) and self.broker.live:
+                if before is not None and r["buy"] not in (0, before) and not self.simulation:
                     out.append(("blocked", s))
                 elif before is not None and r["buy"] not in (0, before):
                     self.open[s] = dict(r, buy=-r["buy"])
@@ -124,7 +125,7 @@ class Orders:
         qty, price = int(number(qty, "the quantity")), number(price, "the limit price")
         if qty <= 0 or not 0 < price < 1e7:
             raise ValueError("Enter a quantity and a limit price.")
-        if not offer.get("test") and self.cfg["max_orders_per_day"] and self.count_today() >= self.cfg["max_orders_per_day"]:
+        if not (offer.get("test") and not self.broker.live) and self.cfg["max_orders_per_day"] and self.count_today() >= self.cfg["max_orders_per_day"]:
             raise ValueError("Daily order limit reached.")
         if self.cfg["trade_capital"] and qty * price > self.cfg["trade_capital"] + 0.01:
             raise ValueError(f"Cost {qty * price:,.0f} is more than your trade capital.")

@@ -16,7 +16,6 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineS
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 from ql_android.tv import chart_symbols
-from watchlist import signal_date, today
 
 BRIDGE = "http://127.0.0.1:8765"
 CATCH = """window.addEventListener('message', e => {
@@ -95,24 +94,6 @@ def account_text(a):
     return "\n".join(lines)
 
 
-def dhan_summary(a):
-    """(tone, text) for the Dhan box on the chart screen."""
-    if not a:
-        return "off", "Dhan: not set up. Open Controls, then Dhan setup."
-    if a.get("error"):
-        return "bad", f"Dhan: not connected (checked {a.get('at', '-')})\n{a['error'][:120]}"
-    funds, positions, orders = a.get("funds") or {}, a.get("positions") or [], a.get("orders") or []
-    held = [p for p in positions if p.get("netQty")]
-    lines = [f"Dhan: connected (checked {a.get('at', '-')})",
-             f"Balance {funds.get('availabelBalance', '-')}, used {funds.get('utilizedAmount', '-')}",
-             f"Open positions {len(held)}, orders today {len(orders)}"]
-    lines += [f"{p.get('tradingSymbol')}  qty {p.get('netQty')}  P&L {float(p.get('unrealizedProfit') or 0):,.0f}"
-              for p in held[:3]]
-    lines += [f"{str(o.get('createTime'))[11:16]} {o.get('transactionType')} {o.get('tradingSymbol')}: {o.get('orderStatus')}"
-              for o in sorted(orders, key=lambda o: str(o.get("createTime")), reverse=True)[:2]]
-    return "ok", "\n".join(lines)
-
-
 class Desk(QWidget):
     def __init__(self, port, token):
         super().__init__()
@@ -171,23 +152,15 @@ class Desk(QWidget):
         self.banner.hide()
 
         trade, inner = box("panel")
-        self.dhan = label(dhan_summary(None)[1], wrap=True)
-        inner.addWidget(self.dhan)
-        self.buy_button = QPushButton("No BUY waiting")
-        self.buy_button.setMinimumHeight(40)
-        self.buy_button.setEnabled(False)
-        self.buy_button.clicked.connect(self.tap_buy)
-        inner.addWidget(self.buy_button)
-        self.tapped = None                          # the BUY already sent from this button
         inner.addWidget(label("Trade", "title"))
         self.open_trade = label("No open trade", "value", True)
         inner.addWidget(self.open_trade)
         grid = QGridLayout()
         self.stats = {}
         for n, name in enumerate(("Today's P/L", "Orders", "Capital", "Max loss per trade", "Daily stop", "Square-off")):
-            grid.addWidget(label(name, "key"), n // 3 * 2, n % 3)
+            grid.addWidget(label(name, "key"), n // 2 * 2, n % 2)
             self.stats[name] = label("-", "value")
-            grid.addWidget(self.stats[name], n // 3 * 2 + 1, n % 3)
+            grid.addWidget(self.stats[name], n // 2 * 2 + 1, n % 2)
         inner.addLayout(grid)
 
         self.table = QTableWidget(0, 4)
@@ -214,31 +187,16 @@ class Desk(QWidget):
         self.mobile.cellDoubleClicked.connect(lambda r, _: self.show_chart(
             dict(self.mobile_rows[r], recommended_strike=self.mobile_rows[r].get("strike"),
                  recommended_side=self.mobile_rows[r].get("side"))))
-        self.watch_rows, self.notice = [], ("", 0)
-        self.watch = QTableWidget(0, 5)
-        self.watch.setHorizontalHeaderLabels(["Date", "Time", "Script", "From", "Match"])
-        for column in range(5):
-            self.watch.horizontalHeader().setSectionResizeMode(
-                column, QHeaderView.ResizeMode.Stretch if column == 2 else QHeaderView.ResizeMode.ResizeToContents)
-        self.watch.verticalHeader().hide()
-        self.watch.setShowGrid(False)
-        self.watch.setAlternatingRowColors(True)
-        self.watch.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.watch.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.watch.cellDoubleClicked.connect(lambda r, _: self.show_chart(
-            dict(self.watch_rows[r], recommended_strike=self.watch_rows[r].get("strike"),
-                 recommended_side=self.watch_rows[r].get("side"))))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         side = QSplitter(Qt.Orientation.Vertical)
         side.addWidget(trade)
-        for title, widget in (("Signals (double-click to chart)", self.table), ("Mobile Signals", self.mobile),
-                              ("Watchlist (today's rows switch the chart)", self.watch)):
+        for title, widget in (("Signals (double-click to chart)", self.table), ("Mobile Signals", self.mobile), ("Live log", self.log)):
             panel, inner = box("panel")
             inner.addWidget(label(title, "title"))
             inner.addWidget(widget)
             side.addWidget(panel)
-        side.setSizes([250, 180, 180, 240])
+        side.setSizes([200, 230, 230, 180])
 
         split = QSplitter()
         split.addWidget(self.view)
@@ -247,7 +205,6 @@ class Desk(QWidget):
         self.column, self.pending = QTabWidget(), None
         self.column.addTab(side, "Live")
         self.column.addTab(panel, "Controls")
-        self.column.addTab(self.log, "Live log")
         split.addWidget(self.column)
         split.setStretchFactor(0, 1)
         split.setSizes([1220, 440])
@@ -288,9 +245,6 @@ class Desk(QWidget):
                     {"X-QL-Token": self.token, "Content-Type": "application/json"})
 
     def show_chart(self, row):
-        if signal_date(row) != today():
-            self.notice = (f"Chart not switched: this signal is from {signal_date(row)}, not today.", time.time())
-            return
         pair = chart_symbols({"instrument": row.get("instrument"), "strike": row.get("recommended_strike"),
                               "side": row.get("recommended_side"), "expiry": row.get("expiry")})
         if pair:
@@ -320,76 +274,6 @@ class Desk(QWidget):
                     item.setForeground(QColor(TONE["ok" if side == "CE" else "bad"]))
                 self.mobile.setItem(i, j, item)
 
-    def show_buy(self):
-        state = (self.cache.get("state") or {}).get("ok") or {}
-        p = state.get("pending")
-        self.offer = p, state.get("cfg", {}).get("one_tap")
-        if not p or (p["symbol"], p["buy"]) == self.tapped:
-            text, ready = "Sending..." if p else "No BUY waiting", False
-        else:
-            name = p["symbol"].split(":")[-1]
-            ready = True
-            if not self.offer[1]:
-                text = f"BUY {name}: enter PIN in Controls"
-            elif p.get("qty"):
-                text = f"BUY {p['qty']} {name} @ {p['price']:g}, SL {p['sl']:g}"
-            else:
-                text = f"BUY {name}: fill quantity in Controls"
-        self.buy_button.setText(text)
-        self.buy_button.setEnabled(ready)
-        self.buy_button.setStyleSheet("background:#147d6f;font-weight:600" if ready else "")
-
-    def tap_buy(self):
-        p, one_tap = self.offer
-        if not p:
-            return
-        if not one_tap or not p.get("qty"):
-            return self.column.setCurrentIndex(1)
-        self.tapped = p["symbol"], p["buy"]
-        self.buy_button.setEnabled(False)
-        args = {"symbol": p["symbol"], "id": p["buy"], "qty": p["qty"], "price": p["price"]}
-
-        def send():                                 # an order can take longer than the desk's short timeout
-            try:
-                out = self.command("buy", 35, **args)
-                text = out.get("error") or out.get("ok")
-            except Exception as exc:
-                text = f"No reply ({exc}). CHECK THE DHAN APP before doing anything else."
-            self.notice = (text, time.time())
-
-        threading.Thread(target=send, daemon=True).start()
-
-    def command(self, name, wait=2, **args):
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        request = urllib.request.Request(BRIDGE + "/cmd", json.dumps({"name": name, "args": args}).encode(),
-                                         {"X-QL-Token": self.token})
-        with opener.open(request, timeout=wait) as r:
-            return json.loads(r.read())
-
-    def refresh_watch(self):
-        rows = self.cache.get("watch") or []
-        state = (today(), rows)                     # redraw at midnight too
-        if state == getattr(self, "watch_drawn", None):
-            return
-        self.watch_drawn, self.watch_rows = state, rows
-        self.watch.setRowCount(len(rows))
-        for i, a in enumerate(rows):
-            try:
-                strike = f"{float(a.get('strike')):g}"
-            except (TypeError, ValueError):
-                strike = ""
-            side = str(a.get("side") or "").upper()
-            cells = (a["date"][5:], a["time"][:5], f"{a.get('instrument')} {strike} {side}", a["source"],
-                     f"{float(a['match']):.0f}%" if a.get("match") else "")
-            for j, value in enumerate(cells):
-                item = QTableWidgetItem(value)
-                item.setToolTip(f"{value}  (expiry {a.get('expiry')})")
-                if a["date"] != today():
-                    item.setForeground(QColor(TONE["off"]))
-                elif j == 2 and side in ("CE", "PE"):
-                    item.setForeground(QColor(TONE["ok" if side == "CE" else "bad"]))
-                self.watch.setItem(i, j, item)
-
     def fetch_fast(self):
         while True:
             for name in ("signal", "status"):
@@ -408,14 +292,12 @@ class Desk(QWidget):
         while True:
             for name, job in (("live", lambda: self.api("status")), ("alerts", lambda: self.api("alerts", limit=50)),
                               ("log", lambda: self.api("log", n=60)), ("mobile", lambda: http(BRIDGE + "/mobile")),
-                              ("watch", lambda: http(BRIDGE + "/watch")),
-                              ("state", lambda: self.command("state")),
                               ("account", lambda: http(BRIDGE + "/account"))):
                 try:
                     self.cache[name] = job()
                 except Exception as exc:
                     print("Desk:", name, exc)
-            time.sleep(1)
+            time.sleep(3)
 
     def bridge(self):
         """What the Chrome extension did: new signal to the chart, BUY readings back to the app."""
@@ -446,7 +328,7 @@ class Desk(QWidget):
             return self.banner.show()
         tone = "bad" if s["real"] else "warn" if s["auto"] else "ok"
         self.rail.setStyleSheet(f"background:{TONE[tone]}")
-        self.mode.setText(("Real money" if s["real"] else "Practice") + (", Auto on" if s["auto"] else ", Auto off"))
+        self.mode.setText(("Real money" if s["real"] else "Practice") + (", Auto on" if s["auto"] else ", Auto off") + (", Simulation" if s.get("sim") else ""))
         self.mode.setStyleSheet(f"color:{TONE[tone]}")
         self.open_trade.setText(s["trade"] or "No open trade")
         self.open_trade.setStyleSheet(f"color:{TONE['bad' if s['manual'] else 'warn' if s['trade'] else 'off']}")
@@ -458,7 +340,7 @@ class Desk(QWidget):
         self.stats["Today's P/L"].setStyleSheet(f"color:{TONE['bad' if s['pnl'] < 0 else 'ok' if s['pnl'] > 0 else 'off']}")
         self.lock_button.setText("Chart lock: " + ("On" if s.get("lock") else "Off"))
         if s.get("pending") and s["pending"] != self.pending:
-            self.column.setCurrentIndex(0)          # a BUY is waiting: show its button
+            self.column.setCurrentIndex(1)          # a BUY is waiting: show it
         self.pending = s.get("pending")
         chart = self.chart_loaded
         items = [dot("Reading " + ", ".join(read), "ok") if read else dot("Not reading BUY", "bad"),
@@ -469,8 +351,8 @@ class Desk(QWidget):
                  dot("TradingView loading", "warn") if chart is None else dot("TradingView failed", "bad"),
                  dot("Phone link, internet", "ok") if s.get("internet_link") else dot("Phone link, internet down", "bad"),
                  dot("Phone link, Wi-Fi", "ok") if s.get("wifi_link") else dot("Wi-Fi link off", "warn"),
-                 dot("Dhan not set up", "off") if not self.cache.get("account") else
-                 dot("Dhan not connected", "bad") if self.cache["account"].get("error") else dot("Dhan connected", "ok"),
+                 dot("Dhan not used", "off") if not s["real"] else
+                 dot("Dhan connected", "ok") if s.get("dhan") == "OK" else dot("Dhan: " + (s.get("dhan") or "checking"), "bad"),
                  dot("PC live data off", "off") if not self.live.get("running") else
                  dot("NSE data error", "bad") if self.live.get("last_error") else dot("NSE data", "ok"),
                  dot("Database: checking", "warn") if not db else
@@ -482,7 +364,7 @@ class Desk(QWidget):
         gap = "&nbsp;" * 6
         self.status.setText(gap.join(items))
         self.links.setText(gap.join(links))
-        alert = (self.notice[0] if time.time() - self.notice[1] < 6 else "") or s["alarm"] or self.live.get("last_error") or ""
+        alert = s["alarm"] or self.live.get("last_error") or ""
         self.banner.setText(alert)
         self.banner.setVisible(bool(alert))
 
@@ -493,11 +375,6 @@ class Desk(QWidget):
     def refresh(self):
         try:
             self.refresh_mobile()
-            self.refresh_watch()
-            self.show_buy()
-            tone, summary = dhan_summary(self.cache.get("account"))
-            self.dhan.setText(summary)
-            self.dhan.setStyleSheet(f"color:{TONE[tone]}")
             text = account_text(self.cache.get("account"))
             if text != self.account.toPlainText():
                 self.account.setPlainText(text)
